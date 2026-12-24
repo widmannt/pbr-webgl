@@ -265,7 +265,7 @@ SamplerProgram.fragShaderSource = `
         if (tN > tF || tF < 0.0) return;
 
         float t = (tN < 0.0) ? tF : tN;
-        vec3 normal = (tN < 0.0) ? step(t2, vec3(tF)) : -step(vec3(tN), t1);
+        vec3 normal = sign(r.direction)*((tN < 0.0) ? step(t2, vec3(tF)) : -step(vec3(tN), t1));
 
         if (t < r.t) {
             r.t = t;
