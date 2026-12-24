@@ -28,10 +28,9 @@ RendererProgram.fragShaderSource = `
 
     precision highp float;
     precision highp int;
-    precision highp sampler2DArray;
+    precision highp sampler2D;
 
-    uniform sampler2DArray pixelData;
-    uniform uint samples;
+    uniform sampler2D pixelData; // rgb: sum of all samples, a: number of samples
 
     //uniform float blackLevel;
     //uniform float whiteLevel;
@@ -77,16 +76,11 @@ RendererProgram.fragShaderSource = `
     }
 
     void main() {
-        vec4[] storedData = vec4[](
-            texelFetch(pixelData, ivec3(gl_FragCoord.xy, 0), 0),
-            texelFetch(pixelData, ivec3(gl_FragCoord.xy, 1), 0)
-        );
+        vec4 storedData = texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0);
+        vec3 color = storedData.a > 0.0 ? storedData.rgb/storedData.a : vec3(0.0);
 
-        //vec3 color = storedData[0].rgb/float(samples);
         //pixelColor.rgb = applyIndicators((color - vec3(blackLevel))/vec3(whiteLevel - blackLevel));
 
-        float sampleCount = storedData[1][0];
-        vec3 color = sampleCount > 0.0 ? storedData[0].rgb/sampleCount : vec3(0.0);
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722)); // Source: https://en.wikipedia.org/wiki/Relative_luminance
 	    pixelColor.rgb = (1.0/(1.0 + luma))*color; // Basic tone mapping.
 

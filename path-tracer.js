@@ -30,7 +30,6 @@ class PathTracer {
 
         this.framebuffer = gl.createFramebuffer();
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.framebuffer);
-        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
 
         this.framebufferComplete = false;
         this.pixelDataInvalid = false;
@@ -62,10 +61,10 @@ class PathTracer {
 
             this.pixelDataTextures.forEach((texture, index) => {
                 this.gl.activeTexture(this.gl.TEXTURE0 + index);
-                this.gl.bindTexture(this.gl.TEXTURE_2D_ARRAY, texture);
-                this.gl.texParameteri(this.gl.TEXTURE_2D_ARRAY, this.gl.TEXTURE_MAG_FILTER, this.gl.NEAREST);
-                this.gl.texParameteri(this.gl.TEXTURE_2D_ARRAY, this.gl.TEXTURE_MIN_FILTER, this.gl.NEAREST);
-                this.gl.texStorage3D(this.gl.TEXTURE_2D_ARRAY, 1, this.gl.RGBA32F, ...this.bufferResolution, 2);
+                this.gl.bindTexture(this.gl.TEXTURE_2D, texture);
+                this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, this.gl.NEAREST);
+                this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.NEAREST);
+                this.gl.texStorage2D(this.gl.TEXTURE_2D, 1, this.gl.RGBA32F, ...this.bufferResolution);
             });
 
             this.nSample = 0;
@@ -121,7 +120,6 @@ class PathTracer {
                 this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, null);
                 this.rendererProgram.useProgram();
                 this.rendererProgram.uniforms.pixelData = this.inputTextureIndex; // Last output as input
-                this.rendererProgram.uniforms.samples = this.nSample;
                 this.rendererProgram.updateUniforms();
                 break;
 
@@ -141,8 +139,8 @@ class PathTracer {
         }
 
         const outputTexture = this.pixelDataTextures[1 - this.inputTextureIndex];
-        this.gl.framebufferTextureLayer(this.gl.DRAW_FRAMEBUFFER, this.gl.COLOR_ATTACHMENT0, outputTexture, 0, 0);
-        this.gl.framebufferTextureLayer(this.gl.DRAW_FRAMEBUFFER, this.gl.COLOR_ATTACHMENT1, outputTexture, 0, 1);
+        this.gl.framebufferTexture2D(
+            this.gl.DRAW_FRAMEBUFFER, this.gl.COLOR_ATTACHMENT0, this.gl.TEXTURE_2D, outputTexture, 0);
         this.framebufferComplete = true;
 
         this.samplerProgram.uniforms.pixelData = this.inputTextureIndex;
