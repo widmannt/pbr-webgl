@@ -212,21 +212,21 @@ class WebGL2Utils {
 
             instance.UniformBuffer = class {
                 constructor(blockBinding, usage) {
-                    instance.buffer = gl.createBuffer();
-                    instance.blockBinding = blockBinding;
-                    instance.usage = usage;
+                    this.buffer = gl.createBuffer();
+                    this.blockBinding = blockBinding;
+                    this.usage = usage;
                 }
 
                 update(data) {
-                    if (typeof instance.data === "undefined") {
-                        instance.data = new Float32Array(data);
+                    if (typeof this.data === "undefined") {
+                        this.data = new Float32Array(data);
                     } else {
-                        instance.data.set(data);
+                        this.data.set(data);
                     }
 
-                    gl.bindBuffer(gl.UNIFORM_BUFFER, instance.buffer);
-                    gl.bufferData(gl.UNIFORM_BUFFER, instance.data, instance.usage);
-                    gl.bindBufferBase(gl.UNIFORM_BUFFER, instance.blockBinding, instance.buffer);
+                    gl.bindBuffer(gl.UNIFORM_BUFFER, this.buffer);
+                    gl.bufferData(gl.UNIFORM_BUFFER, this.data, this.usage);
+                    gl.bindBufferBase(gl.UNIFORM_BUFFER, this.blockBinding, this.buffer);
                 }
             };
 
