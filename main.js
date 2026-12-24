@@ -94,12 +94,18 @@ function main() {
                 gl.deleteSync(sync);
             }
 
+            // Moving the camera or changing the resolution resets the samples, so rendering continues automatically.
             sync = renderFrame(samplesPerFrame);
             updateSampleCounter(pathTracer.nSample);
         }
 
+        /**
+         * @return {?WebGLSync} A fence for the submitted commands or null if there was nothing to do.
+         */
         function renderFrame(samples) {
             applyPendingResolution();
+
+            if (pathTracer.nSample >= targetSamples) return null; // The final image is already on the canvas.
 
             for (let i = 0; i < samples && pathTracer.nSample < targetSamples; ++i) {
                 pathTracer.sample();
