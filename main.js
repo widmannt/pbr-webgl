@@ -51,18 +51,26 @@ function main() {
         const {canvas, gl} = initGl();
         const pathTracer = new PathTracer(gl);
 
-        (function updateResolution() {
-            matchMedia(`screen and (resolution: ${window.devicePixelRatio}dppx)`)
-                .addEventListener("change", updateResolution, {once: true});
-            if (pathTracer.updateResolution(resolution)) {
-                console.debug("buffer resolution: %dx%d", ...pathTracer.bufferResolution);
-            }
-        })();
-
         let samplesPerFrame = 1;
         let sync;
+        let requestId;
 
-        let requestId = requestAnimationFrame(startRender);
+        let pendingResolution;
+        observeResolution(canvas, resolution, newResolution => {
+            const isFirst = pathTracer.bufferResolution === undefined && pendingResolution === undefined;
+            // Resizing clears the canvas. This has to wait for the next frame, where a new image is rendered as well.
+            pendingResolution = newResolution;
+            if (isFirst) requestId = requestAnimationFrame(startRender);
+        });
+
+        function applyPendingResolution() {
+            if (pendingResolution === undefined) return;
+            if (pathTracer.updateResolution(pendingResolution)) {
+                console.debug("buffer resolution: %dx%d", ...pathTracer.bufferResolution);
+            }
+            pendingResolution = undefined;
+        }
+
         function startRender() {
             requestId = requestAnimationFrame(nextFrame);
             sync = renderFrame(samplesPerFrame);
@@ -81,6 +89,8 @@ function main() {
         }
 
         function renderFrame(samples) {
+            applyPendingResolution();
+
             for (let i = 0; i < samples && pathTracer.nSample < targetSamples; ++i) {
                 pathTracer.sample();
             }
@@ -142,15 +152,53 @@ function main() {
         return {canvas, gl, glUtils};
     }
 
+    /**
+     * Determine the resolution of the drawing buffer and report changes.
+     *
+     * @param {!HTMLCanvasElement} canvas The canvas.
+     * @param {[number, number]} [fixedResolution] Use this resolution and adapt the size of the canvas to it. Otherwise,
+     *     the resolution is determined by the size of the canvas.
+     * @param {function([number, number])} callback Called with the resolution in device pixels.
+     */
+    function observeResolution(canvas, fixedResolution, callback) {
+        if (fixedResolution !== undefined) {
+            (function updateCssSize() {
+                matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+                    .addEventListener("change", updateCssSize, {once: true});
+                canvas.style.width = fixedResolution[0] / window.devicePixelRatio + "px";
+                canvas.style.height = fixedResolution[1] / window.devicePixelRatio + "px";
+            })();
+            callback(fixedResolution);
+            return;
+        }
+
+        if (!("ResizeObserverEntry" in window && "devicePixelContentBoxSize" in ResizeObserverEntry.prototype)) {
+            const message = "Your browser is not supported: ResizeObserver with device-pixel-content-box is required.";
+            showMessage(message);
+            throw Error(message);
+        }
+
+        new ResizeObserver(entries => {
+            const {inlineSize, blockSize} = entries[entries.length - 1].devicePixelContentBoxSize[0];
+            if (inlineSize > 0 && blockSize > 0) callback([inlineSize, blockSize]);
+        }).observe(canvas, {box: "device-pixel-content-box"});
+    }
+
+    function showMessage(message) {
+        const element = document.getElementById("message");
+        element.textContent = message;
+        element.hidden = false;
+    }
+
     function initMouseListener(canvas, pathTracer) {
         const helper = new MouseDragHelper(document, canvas);
 
         const leftDragListener = {
             onStartDragging(location) {
-                this.lastMouseLocation = normalizeCoordinates(pathTracer.cssResolution, location);
+                this.lastMouseLocation = normalizeCoordinates(canvas, location);
             },
             onDrag(location) {
-                const newMouseLocation = normalizeCoordinates(pathTracer.cssResolution, location);
+                const newMouseLocation = normalizeCoordinates(canvas, location);
                 pathTracer.camera.theta += newMouseLocation[1] - this.lastMouseLocation[1];
                 pathTracer.camera.phi -= newMouseLocation[0] - this.lastMouseLocation[0];
                 pathTracer.updateCamera();
@@ -165,10 +213,10 @@ function main() {
         const middleDragListener = {
             buttons: 4,
             onStartDragging(location) {
-                this.lastMouseLocation = normalizeCoordinates(pathTracer.cssResolution, location);
+                this.lastMouseLocation = normalizeCoordinates(canvas, location);
             },
             onDrag(location) {
-                const newMouseLocation = normalizeCoordinates(pathTracer.cssResolution, location);
+                const newMouseLocation = normalizeCoordinates(canvas, location);
                 pathTracer.camera.distance -= 10 * (newMouseLocation[1] - this.lastMouseLocation[1]);
                 pathTracer.updateCamera();
 
@@ -221,7 +269,8 @@ function main() {
         return round(number, decimals).toFixed(decimals);
     }
 
-    function normalizeCoordinates(resolution, location) {
+    function normalizeCoordinates(canvas, location) {
+        const resolution = [canvas.clientWidth, canvas.clientHeight];
         const rcpmin = 1 / Math.min(...resolution);
         return [(2 * location[0] - resolution[0]) * rcpmin, (resolution[1] - 2 * location[1]) * rcpmin];
     }
