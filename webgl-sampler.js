@@ -44,7 +44,7 @@ SamplerProgram.fragShaderSource = `
     #version 300 es
 
     precision highp float;
-    precision highp sampler2DArray;
+    precision highp sampler2D;
 
     const float PI = radians(180.0);
     const float TWOPI = 2.0*PI;
@@ -102,9 +102,9 @@ SamplerProgram.fragShaderSource = `
     };
 
     uniform uint nSample;
-    uniform sampler2DArray pixelData;
+    uniform sampler2D pixelData; // rgb: sum of all samples, a: number of samples
 
-    out vec4[2] outputData;
+    out vec4 outputData;
 
 
 
@@ -610,12 +610,8 @@ SamplerProgram.fragShaderSource = `
 
 
     void main() {
-        vec2 resolution = vec2(textureSize(pixelData, 0).xy);
-
-        vec4[] storedData = vec4[](
-            texelFetch(pixelData, ivec3(gl_FragCoord.xy, 0), 0),
-            texelFetch(pixelData, ivec3(gl_FragCoord.xy, 1), 0)
-        );
+        vec2 resolution = vec2(textureSize(pixelData, 0));
+        vec4 storedData = texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0);
 
         vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
         vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
@@ -624,7 +620,6 @@ SamplerProgram.fragShaderSource = `
 
         vec3 rayDirection = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
 
-        outputData[0].rgb = storedData[0].rgb + sampleGlobalIllumination(cameraLocation, rayDirection);
-        outputData[1][0] = storedData[1][0] + 1.0; // Update sample count.
+        outputData = storedData + vec4(sampleGlobalIllumination(cameraLocation, rayDirection), 1.0);
     }
 `;
