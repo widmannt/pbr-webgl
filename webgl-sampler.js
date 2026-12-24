@@ -108,16 +108,19 @@ SamplerProgram.fragShaderSource = `
 
 
 
-    highp uint intHash(highp uint x) {
-        x ^= x >> 17;
-        x *= 0xED5AD4BBu;
-        x ^= x >> 11;
-        x *= 0xAC4C1B51u;
-        x ^= x >> 15;
-        x *= 0x31848BABu;
-        x ^= x >> 14;
-        return x;
-    } // Source: https://nullprogram.com/blog/2018/07/31/
+    uvec4 pcg4d(uvec4 v) {
+        v = v*1664525u + 1013904223u;
+        v.x += v.y*v.w;
+        v.y += v.z*v.x;
+        v.z += v.x*v.y;
+        v.w += v.y*v.z;
+        v ^= v >> 16u;
+        v.x += v.y*v.w;
+        v.y += v.z*v.x;
+        v.z += v.x*v.y;
+        v.w += v.y*v.z;
+        return v;
+    } // Source: Mark Jarzynski and Marc Olano, "Hash Functions for GPU Rendering"
 
     highp float toFloat(highp uint m) {
         m &= 0x007FFFFFu; // Extract mantissa bits
@@ -125,10 +128,16 @@ SamplerProgram.fragShaderSource = `
         return uintBitsToFloat(m) - 1.0;
     } // Source: https://stackoverflow.com/a/17479300
 
-    highp uint rngIndex;
-    highp uint rngOffset;
-    highp float nextRandom() {
-        return toFloat(intHash(rngOffset + rngIndex++));
+    uint rngIndex = 0u;
+    uvec4 rngBlock;
+
+    // Every pixel and sample has its own sequence of random numbers, so no state has to be stored between samples. The
+    // hash function yields a block of four numbers at once, any amount of numbers can be requested.
+    float nextRandom() {
+        uint i = rngIndex & 3u;
+        if (i == 0u) rngBlock = pcg4d(uvec4(gl_FragCoord.xy, nSample, rngIndex >> 2));
+        rngIndex += 1u;
+        return toFloat(rngBlock[i] >> 9); // The upper bits are of higher quality.
     }
 
     vec3 orientedNormal(Interaction i) {
@@ -608,11 +617,6 @@ SamplerProgram.fragShaderSource = `
             texelFetch(pixelData, ivec3(gl_FragCoord.xy, 1), 0)
         );
 
-        highp uint nPx = uint(floor(gl_FragCoord.y)*resolution.x + floor(gl_FragCoord.x));
-	    //rngOffset = nPx; // This is a piece of artwork!
-        rngOffset = intHash(nPx);
-        rngIndex = nSample == 0u ? 0u : floatBitsToUint(storedData[0][3]);
-
         vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
         vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
 
@@ -621,7 +625,6 @@ SamplerProgram.fragShaderSource = `
         vec3 rayDirection = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
 
         outputData[0].rgb = storedData[0].rgb + sampleGlobalIllumination(cameraLocation, rayDirection);
-        outputData[0][3] = uintBitsToFloat(rngIndex);
         outputData[1][0] = storedData[1][0] + 1.0; // Update sample count.
     }
 `;
