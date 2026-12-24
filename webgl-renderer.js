@@ -84,7 +84,8 @@ RendererProgram.fragShaderSource = `
         //vec3 color = storedData[0].rgb/float(samples);
         //pixelColor.rgb = applyIndicators((color - vec3(blackLevel))/vec3(whiteLevel - blackLevel));
 
-        vec3 color = storedData[0].rgb/storedData[1][0];
+        float sampleCount = storedData[1][0];
+        vec3 color = sampleCount > 0.0 ? storedData[0].rgb/sampleCount : vec3(0.0);
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722)); // Source: https://en.wikipedia.org/wiki/Relative_luminance
 	    pixelColor.rgb = (1.0/(1.0 + luma))*color; // Basic tone mapping.
 
