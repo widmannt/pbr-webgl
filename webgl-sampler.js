@@ -52,6 +52,11 @@ SamplerProgram.fragShaderSource = `
     const float MAX_VALUE = intBitsToFloat(0x7f7fffff);
     const float INF = intBitsToFloat(0x7f800000);
 
+    // Upper limit for the survival probability in Russian roulette. This ensures that paths are terminated even if all
+    // diffuse materials are perfectly reflective. Paths inside of dielectrics are only limited by the number of bounces.
+    // The value doesn't affect the expected result, only noise and render time.
+    const float MAX_SURVIVAL_PROBABILITY = 0.95;
+
     struct Material {
         uint type;
         vec4 data;
@@ -602,6 +607,14 @@ SamplerProgram.fragShaderSource = `
             specularBounce = isDelta(i);
 
             ray = sampleBSDF(i, beta);
+
+            // Russian roulette: Randomly terminate paths with a low contribution and increase the weight of the others to
+            // compensate for it. Only done for diffuse materials, because beta is temporarily reduced inside of dielectrics.
+            if (b >= 2u && i.material.type == M_DIFFUSE) {
+                float q = min(MAX_SURVIVAL_PROBABILITY, max(beta.r, max(beta.g, beta.b))); // Survival probability
+                if (nextRandom() >= q) break;
+                beta /= q;
+            }
         }
 
         return radiance;
