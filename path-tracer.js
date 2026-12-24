@@ -39,6 +39,13 @@ class PathTracer {
         this.bufferResolution = bufferResolution;
 
         if (changed || this.pixelDataTextures === undefined) {
+            if (this.pixelDataTextures !== undefined) {
+                this.pixelDataTextures.forEach(texture => this.gl.deleteTexture(texture));
+            }
+            // The new textures are initialized with zeros and not attached yet, so there is nothing to clear.
+            this.framebufferComplete = false;
+            this.pixelDataInvalid = false;
+
             this.pixelDataTextures = [this.gl.createTexture(), this.gl.createTexture()];
 
             this.pixelDataTextures.forEach((texture, index) => {
