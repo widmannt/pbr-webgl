@@ -519,10 +519,10 @@ SamplerProgram.fragShaderSource = `
                 } else {
                     offsetLocation(i.location, -oNormal);
                     incoming = Ray(i.location, refract(i.outgoing, oNormal, eta), MAX_VALUE);
-                    // bsdf = (1.0 - f)*eta*eta*i.material.data.rgb/abs(dot(i.outgoing, i.normal))
+                    // bsdf = (1.0 - f)*eta*eta*i.material.data.rgb/abs(dot(incoming.direction, i.normal))
                     // pdf = 1.0 - f
                     // attenuation *= abs(dot(incoming.direction, i.normal))*bsdf/pdf
-                    attenuation *= abs(dot(incoming.direction, i.normal))*eta*eta*i.material.data.rgb/cosTheta;
+                    attenuation *= eta*eta*i.material.data.rgb;
                 }
                 break;
 
