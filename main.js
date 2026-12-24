@@ -52,15 +52,15 @@ function main() {
         const pathTracer = new PathTracer(gl);
 
         let samplesPerFrame = 1;
-        let sync;
-        let requestId;
+        let sync = null;
+        let requestId = null;
+        let rendererRunning = true;
 
         let pendingResolution;
         observeResolution(canvas, resolution, newResolution => {
-            const isFirst = pathTracer.bufferResolution === undefined && pendingResolution === undefined;
             // Resizing clears the canvas. This has to wait for the next frame, where a new image is rendered as well.
             pendingResolution = newResolution;
-            if (isFirst) requestId = requestAnimationFrame(startRender);
+            startLoop();
         });
 
         function applyPendingResolution() {
@@ -71,21 +71,31 @@ function main() {
             pendingResolution = undefined;
         }
 
-        function startRender() {
+        function startLoop() {
+            if (requestId !== null || !rendererRunning || gl.isContextLost()) return;
             requestId = requestAnimationFrame(nextFrame);
-            sync = renderFrame(samplesPerFrame);
+        }
+
+        function stopLoop() {
+            cancelAnimationFrame(requestId);
+            requestId = null;
+            gl.deleteSync(sync);
+            sync = null;
         }
 
         function nextFrame() {
             requestId = requestAnimationFrame(nextFrame);
 
-            if (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED) {
+            if (sync !== null) {
+                if (gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED) {
+                    console.debug("can't keep up");
+                    return;
+                }
                 gl.deleteSync(sync);
-                sync = renderFrame(samplesPerFrame);
-                updateSampleCounter(pathTracer.nSample);
-            } else {
-                console.debug("can't keep up");
             }
+
+            sync = renderFrame(samplesPerFrame);
+            updateSampleCounter(pathTracer.nSample);
         }
 
         function renderFrame(samples) {
@@ -102,32 +112,40 @@ function main() {
             return sync;
         }
 
+        canvas.addEventListener("webglcontextlost", event => {
+            event.preventDefault(); // Otherwise, the context will not be restored.
+            stopLoop();
+            showMessage("The WebGL context was lost. Waiting for the browser to restore it.");
+        });
+
+        canvas.addEventListener("webglcontextrestored", () => {
+            enableExtensions(gl);
+            pathTracer.initResources();
+            updateSampleCounter(pathTracer.nSample);
+            if (pendingResolution === undefined) pendingResolution = pathTracer.bufferResolution;
+            hideMessage();
+            startLoop();
+        });
 
         document.getElementById("exportButton").addEventListener("click", () => {
             pathTracer.render();
             exportImage(canvas, "image.png");
         });
 
-        let rendererRunning = true;
         const rendererButton = document.getElementById("rendererButton");
         rendererButton.addEventListener("click", () => toggleRendererStatus());
 
         function toggleRendererStatus(override) {
             const shouldRun = typeof override !== "undefined" ? override : !rendererRunning;
 
-            if (shouldRun && !rendererRunning) {
-                requestId = requestAnimationFrame(startRender);
-                rendererButton.firstChild.data = "Pause";
-            }
-            if (!shouldRun && rendererRunning) {
-                cancelAnimationFrame(requestId);
-                if (sync !== null) {
-                    gl.deleteSync(sync);
-                }
-                rendererButton.firstChild.data = "Resume";
-            }
-
             rendererRunning = shouldRun;
+            rendererButton.firstChild.data = shouldRun ? "Pause" : "Resume";
+
+            if (shouldRun) {
+                startLoop();
+            } else {
+                stopLoop();
+            }
         }
 
         initMouseListener(canvas, pathTracer);
@@ -143,13 +161,17 @@ function main() {
             throw Error("Unable to initialize WebGL2. Your browser or machine may not support it.");
         }
 
-        if (gl.getExtension("EXT_color_buffer_float") === null) {
-            throw Error("Extension not supported: EXT_color_buffer_float");
-        }
+        enableExtensions(gl);
 
         const glUtils = WebGL2Utils.from(gl);
 
         return {canvas, gl, glUtils};
+    }
+
+    function enableExtensions(gl) {
+        if (gl.getExtension("EXT_color_buffer_float") === null) {
+            throw Error("Extension not supported: EXT_color_buffer_float");
+        }
     }
 
     /**
@@ -188,6 +210,10 @@ function main() {
         const element = document.getElementById("message");
         element.textContent = message;
         element.hidden = false;
+    }
+
+    function hideMessage() {
+        document.getElementById("message").hidden = true;
     }
 
     function initMouseListener(canvas, pathTracer) {

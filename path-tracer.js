@@ -7,6 +7,27 @@ class PathTracer {
         this.gl = gl;
         this.glUtils = WebGL2Utils.from(gl);
 
+        this.camera = {
+            target: [0, 0, 2.5],
+            distance: 9.5,
+            theta: 0.5 * Math.PI,
+            phi: 0,
+            focalLength: 2,
+        };
+
+        this.initResources();
+    }
+
+    /**
+     * Create all WebGL resources and start over. This has to be called again after the context was restored, followed by
+     * updateResolution().
+     */
+    initResources() {
+        const gl = this.gl;
+
+        this.mode = undefined;
+        this.pixelDataTextures = undefined;
+
         this.framebuffer = gl.createFramebuffer();
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.framebuffer);
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
@@ -19,14 +40,6 @@ class PathTracer {
         this.rendererProgram = new RendererProgram(gl);
 
         this.nSample = 0;
-
-        this.camera = {
-            target: [0, 0, 2.5],
-            distance: 9.5,
-            theta: 0.5 * Math.PI,
-            phi: 0,
-            focalLength: 2,
-        };
 
         this.updateCamera();
         //this.samplerProgram.uniforms.bounces = 10; //TODO: This should be configurable.
