@@ -115,37 +115,25 @@ class WebGL2Utils {
     }
 
     /**
-     * Resize the drawing buffer of the canvas to match device resolution.
+     * Resize the drawing buffer of the canvas.
      *
-     * @param {[number, number]} [resolution] The resolution in device pixels.
+     * @param {[number, number]} resolution The resolution in device pixels.
      *
-     * @return {{css: [number, number], buffer: [number, number], changed: boolean}} The updated resolution values.
+     * @return {{buffer: [number, number], changed: boolean}} The updated resolution values.
      */
     updateResolution(resolution) {
-        const pixelRatio = window.devicePixelRatio || 1;
-
-        if (typeof resolution === "undefined") {
-            const canvasRect = this.gl.canvas.getBoundingClientRect();
-            resolution = [Math.floor(canvasRect.width * pixelRatio), Math.floor(canvasRect.height * pixelRatio)];
-        }
-
-        let changed = this.gl.canvas.width !== resolution[0] || this.gl.canvas.height !== resolution[1];
+        const changed = this.gl.canvas.width !== resolution[0] || this.gl.canvas.height !== resolution[1];
         if (changed) {
             this.gl.canvas.width = resolution[0];
             this.gl.canvas.height = resolution[1];
         }
-
-        // Update css size to improve alignment with device pixels
-        const cssResolution = [resolution[0] / pixelRatio, resolution[1] / pixelRatio];
-        this.gl.canvas.style.width = cssResolution[0] + "px";
-        this.gl.canvas.style.height = cssResolution[1] + "px";
 
         const bufferResolution = [this.gl.drawingBufferWidth, this.gl.drawingBufferHeight];
         if (changed) {
             this.gl.viewport(0, 0, ...bufferResolution);
         }
 
-        return {css: cssResolution, buffer: bufferResolution, changed};
+        return {buffer: bufferResolution, changed};
     }
 
     /**

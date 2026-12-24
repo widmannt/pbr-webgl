@@ -34,8 +34,7 @@ class PathTracer {
     }
 
     updateResolution(resolution) {
-        const {css: cssResolution, buffer: bufferResolution, changed} = this.glUtils.updateResolution(resolution);
-        this.cssResolution = cssResolution;
+        const {buffer: bufferResolution, changed} = this.glUtils.updateResolution(resolution);
         this.bufferResolution = bufferResolution;
 
         if (changed || this.pixelDataTextures === undefined) {
@@ -121,7 +120,6 @@ class PathTracer {
     }
 
     sample() {
-        if (this.pixelDataTextures === undefined) this.updateResolution();
         this.setMode(this.MODE_SAMPLE);
 
         if (this.pixelDataInvalid) {
@@ -144,7 +142,6 @@ class PathTracer {
     }
 
     render() {
-        if (this.pixelDataTextures === undefined) this.updateResolution();
         this.setMode(this.MODE_RENDER);
         this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
     }
