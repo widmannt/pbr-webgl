@@ -253,7 +253,8 @@ SamplerProgram.fragShaderSource = `
     } // Adapted from https://www.iquilezles.org/www/articles/intersectors/intersectors.htm
 
     void intersectBox(vec3 location, vec3 dimensions, Material m, inout Ray r, inout Interaction i) {
-        vec3 a = 1.0/r.direction;
+        // Avoid infinite values if the ray is parallel to a side, because their difference would be undefined.
+        vec3 a = 1.0/mix(r.direction, vec3(1e-20), equal(r.direction, vec3(0.0)));
         vec3 b = a*(r.origin - location);
         vec3 c = 0.5*abs(a)*dimensions;
 
@@ -264,8 +265,14 @@ SamplerProgram.fragShaderSource = `
 
         if (tN > tF || tF < 0.0) return;
 
-        float t = (tN < 0.0) ? tF : tN;
-        vec3 normal = (tN < 0.0) ? step(t2, vec3(tF)) : -step(vec3(tN), t1);
+        bool inside = tN < 0.0;
+        float t = inside ? tF : tN;
+
+        // Always choose exactly one side, even if an edge is hit.
+        vec3 d = inside ? t2 : -t1;
+        int axis = d.x < d.y ? (d.x < d.z ? 0 : 2) : (d.y < d.z ? 1 : 2);
+        vec3 normal = vec3(0.0);
+        normal[axis] = (r.direction[axis] < 0.0) == inside ? -1.0 : 1.0;
 
         if (t < r.t) {
             r.t = t;
