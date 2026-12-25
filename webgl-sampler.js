@@ -71,6 +71,7 @@ SamplerProgram.fragShaderSource = `
     #define GLASS(ior) ABSORBING_GLASS(ior, 0.0, 0.0, 0.0)
     // r, g, b: Absorption coefficients, light is reduced to exp(-coefficient*distance) inside of the glass.
     #define ABSORBING_GLASS(ior, r, g, b) Material(M_DIELECTRIC, vec4(r, g, b, ior))
+    const vec4 VACUUM = vec4(0.0, 0.0, 0.0, 1.0); // Medium outside of all objects, same layout as the data of dielectrics
 
     struct Ray {
         vec3 origin;
@@ -187,6 +188,25 @@ SamplerProgram.fragShaderSource = `
         location = mix(intOffsetLocation, floatOffsetLocation, lessThan(abs(location), vec3(threshold)));
     } // Source: Carsten Wächter and Nikolaus Binder, "A Fast and Robust Method for Avoiding Self-Intersection"
 
+    /**
+     * Update the closest interaction. This may only be called if t is positive and less than r.t.
+     *
+     * Touching objects behave as if they were glued together: Entering an object takes precedence over leaving another one
+     * at the same location, so leaving is treated as if it was slightly further away. The distance is the upper limit for
+     * the effect of offsetLocation(), because smaller gaps would be skipped anyway. Therefore, r.t is not exact.
+     */
+    void updateInteraction(float t, vec3 location, vec3 normal, Material m, inout Ray r, inout Interaction i) {
+        float cosTheta = dot(r.direction, normal);
+        if (m.type == M_DIELECTRIC && cosTheta > 0.0) {
+            vec3 l = abs(location);
+            t += max(1.0/65536.0, max(l.x, max(l.y, l.z))/32768.0)/cosTheta;
+            if (t >= r.t) return;
+        }
+
+        r.t = t;
+        i = Interaction(r.direction, location, normal, m);
+    }
+
     vec2 intersectHalfspace(vec3 location, vec3 normal, Ray r, out vec3[2] locations, out vec3[2] normals) {
         float d = dot(r.direction, normal);
         if (d == 0.0) return vec2(0.0, 0.0);
@@ -269,9 +289,8 @@ SamplerProgram.fragShaderSource = `
         float t = valid[index] ? T[index] : 0.0;
 
         if (0.0 < t && t < r.t) {
-            r.t = t;
-            i = Interaction(r.direction, r.origin + t*r.direction, (oc + t*r.direction - ca*Y[index]/caca)/radius, m);
-        };
+            updateInteraction(t, r.origin + t*r.direction, (oc + t*r.direction - ca*Y[index]/caca)/radius, m, r, i);
+        }
     } // Adapted from https://www.iquilezles.org/www/articles/intersectors/intersectors.htm
 
     void intersectBox(vec3 location, vec3 dimensions, Material m, inout Ray r, inout Interaction i) {
@@ -289,9 +308,8 @@ SamplerProgram.fragShaderSource = `
         float t = (tN < 0.0) ? tF : tN;
         vec3 normal = sign(r.direction)*((tN < 0.0) ? step(t2, vec3(tF)) : -step(vec3(tN), t1));
 
-        if (t < r.t) {
-            r.t = t;
-            i = Interaction(r.direction, r.origin + t*r.direction, normal, m);
+        if (0.0 < t && t < r.t) {
+            updateInteraction(t, r.origin + t*r.direction, normal, m, r, i);
         }
     } // Adapted from https://www.iquilezles.org/www/articles/intersectors/intersectors.htm
 
@@ -328,8 +346,7 @@ SamplerProgram.fragShaderSource = `
         float t = interval[index];
 
         if (0.0 < t && t < r.t) {
-            r.t = t;
-            i = Interaction(r.direction, locations[index], normals[index], p.material);
+            updateInteraction(t, locations[index], normals[index], p.material, r, i);
         }
     }
 
@@ -370,8 +387,7 @@ SamplerProgram.fragShaderSource = `
         vec3 normal = vec3[2](n1[intersection], n2[intersection])[primitive];
 
         if (0.0 < t && t < r.t) {
-            r.t = t;
-            i = Interaction(r.direction, location, normal, p[primitive].material);
+            updateInteraction(t, location, normal, p[primitive].material, r, i);
         }
     }
 
@@ -400,8 +416,7 @@ SamplerProgram.fragShaderSource = `
         vec3 normal = vec3[2](n1[intersection], n2[intersection])[primitive];
 
         if (0.0 < t && t < r.t) {
-            r.t = t;
-            i = Interaction(r.direction, location, normal, p[primitive].material);
+            updateInteraction(t, location, normal, p[primitive].material, r, i);
         }
     }
 
@@ -477,10 +492,9 @@ SamplerProgram.fragShaderSource = `
     /**
      * Choose the direction for the next ray and update the state of the path:
      *  - attenuation: is multiplied by the weight of the interaction
-     *  - etaScale: compensates for the part of the attenuation that is caused by refraction
-     *  - absorption: absorption coefficients of the current medium
+     *  - medium: is replaced if the path enters or leaves a dielectric
      */
-    Ray sampleBSDF(Interaction i, inout vec3 attenuation, inout float etaScale, inout vec3 absorption) {
+    Ray sampleBSDF(Interaction i, inout vec3 attenuation, inout vec4 medium) {
         vec3 oNormal = orientedNormal(i);
         Ray incoming;
 
@@ -502,8 +516,8 @@ SamplerProgram.fragShaderSource = `
 
             case M_DIELECTRIC:
                 float cosTheta = -dot(i.outgoing, i.normal);
-                bool entering = cosTheta > 0.0;
-                float eta = entering ? 1.0/i.material.data[3] : i.material.data[3];
+                vec4 nextMedium = cosTheta > 0.0 ? i.material.data : VACUUM;
+                float eta = medium[3]/nextMedium[3];
                 cosTheta = abs(cosTheta);
 
                 float f = dielectricReflectance(cosTheta, eta);
@@ -520,8 +534,7 @@ SamplerProgram.fragShaderSource = `
                     // pdf = 1.0 - f
                     // attenuation *= abs(dot(incoming.direction, i.normal))*bsdf/pdf
                     attenuation *= eta*eta;
-                    etaScale /= eta*eta;
-                    absorption = entering ? i.material.data.rgb : vec3(0.0);
+                    medium = nextMedium;
                 }
                 break;
 
@@ -576,8 +589,7 @@ SamplerProgram.fragShaderSource = `
     vec3 sampleGlobalIllumination(vec3 x, vec3 v) {
         vec3 radiance = vec3(0.0);
         vec3 beta = vec3(1.0);
-        float etaScale = 1.0;
-        vec3 absorption = vec3(0.0); // The camera is assumed to be outside of all objects.
+        vec4 medium = VACUUM; // The camera is assumed to be outside of all objects.
 
         Ray ray = Ray(x, v, MAX_VALUE);
         bool specularBounce = false;
@@ -586,7 +598,7 @@ SamplerProgram.fragShaderSource = `
             Interaction i = traceRay(ray);
             if (ray.t >= MAX_VALUE) break;
 
-            beta *= exp(-absorption*ray.t); // Beer-Lambert law
+            beta *= exp(-medium.rgb*distance(ray.origin, i.location)); // Beer-Lambert law
 
             if (i.material.type == M_EMISSIVE && (b == 0u || specularBounce)) {
                 radiance += beta*i.material.data.rgb;
@@ -595,15 +607,17 @@ SamplerProgram.fragShaderSource = `
 
             specularBounce = isDelta(i);
 
-            ray = sampleBSDF(i, beta, etaScale, absorption);
+            ray = sampleBSDF(i, beta, medium);
 
             // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
             if (!isFinite(ray.origin) || !isFinite(ray.direction) || !isFinite(beta)) return vec3(NAN);
 
             // Russian roulette: Randomly terminate paths with a low contribution and increase the weight of the others to
-            // compensate for it. Refraction temporarily reduces beta inside of dielectrics, this has to be ignored.
+            // compensate for it. Refraction temporarily reduces beta inside of dielectrics by the square of the refractive
+            // index, this has to be ignored.
             if (b >= 2u) {
-                float q = min(MAX_SURVIVAL_PROBABILITY, etaScale*max(beta.r, max(beta.g, beta.b))); // Survival probability
+                float contribution = medium[3]*medium[3]*max(beta.r, max(beta.g, beta.b));
+                float q = min(MAX_SURVIVAL_PROBABILITY, contribution); // Survival probability
                 if (nextRandom() >= q) break;
                 beta /= q;
             }
