@@ -466,7 +466,7 @@ SamplerProgram.fragShaderSource = `
         intersectBox(vec3(1.5, 1.0, 1.5), vec3(1.0, 1.0, 3.0), DIFFUSE(0.2, 0.2, 0.2), r, i);
         intersectObject(SPHERE(vec3(-1.25, 0.0, 0.75), 0.75, DIFFUSE(0.95, 0.95, 0.95)), r, i);
 
-        intersectBox(vec3(0.0, -3.0, 1.0), vec3(2.0, 1.0, 2.0), GLASS(1.5), r, i);
+        intersectBox(vec3(0.0, -3.0, 1.0), vec3(2.0, 1.0, 2.0), ABSORBING_GLASS(1.5, 1.2, 0.2, 0.4), r, i);
 
         return i;
     } // Scene is hard coded here.
