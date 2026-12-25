@@ -51,6 +51,7 @@ SamplerProgram.fragShaderSource = `
     const float FOURPI = 4.0*PI;
     const float MAX_VALUE = intBitsToFloat(0x7f7fffff);
     const float INF = intBitsToFloat(0x7f800000);
+    const float NAN = intBitsToFloat(0x7fc00000);
 
     // Upper limit for the survival probability in Russian roulette. This ensures that paths are terminated even if all
     // diffuse materials are perfectly reflective. Paths inside of dielectrics are only limited by the number of bounces.
@@ -112,6 +113,11 @@ SamplerProgram.fragShaderSource = `
     out vec4 outputData;
 
 
+
+    // Not using isnan() and isinf(), because compilers are allowed to assume that these values don't exist.
+    bool isFinite(vec3 v) {
+        return all(lessThan(floatBitsToUint(v) & 0x7fffffffu, uvec3(0x7f800000u)));
+    }
 
     uvec4 pcg4d(uvec4 v) {
         v = v*1664525u + 1013904223u;
@@ -608,6 +614,9 @@ SamplerProgram.fragShaderSource = `
             specularBounce = isDelta(i);
 
             ray = sampleBSDF(i, beta);
+
+            // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
+            if (!isFinite(ray.origin) || !isFinite(ray.direction) || !isFinite(beta)) return vec3(NAN);
 
             // Russian roulette: Randomly terminate paths with a low contribution and increase the weight of the others to
             // compensate for it. Only done for diffuse materials, because beta is temporarily reduced inside of dielectrics.

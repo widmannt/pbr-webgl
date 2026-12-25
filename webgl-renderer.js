@@ -67,6 +67,11 @@ RendererProgram.fragShaderSource = `
         return color;
     }
 
+    // Not using isnan() and isinf(), because compilers are allowed to assume that these values don't exist.
+    bool isFinite(vec3 v) {
+        return all(lessThan(floatBitsToUint(v) & 0x7fffffffu, uvec3(0x7f800000u)));
+    }
+
     vec3 sRGB(vec3 color) {
         bvec3 cutoff = lessThan(color, vec3(0.0031308));
         vec3 higher = vec3(1.055)*pow(color, vec3(1.0/2.4)) - vec3(0.055);
@@ -76,6 +81,13 @@ RendererProgram.fragShaderSource = `
 
     void main() {
         vec4 storedData = texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0);
+
+        // Invalid values are never supposed to occur. They remain in the sum of all samples, so make them visible.
+        if (!isFinite(storedData.rgb)) {
+            pixelColor = vec4(1.0, 0.0, 1.0, 1.0);
+            return;
+        }
+
         vec3 color = storedData.a > 0.0 ? storedData.rgb/storedData.a : vec3(0.0);
 
         //pixelColor.rgb = applyIndicators((color - vec3(blackLevel))/vec3(whiteLevel - blackLevel));
