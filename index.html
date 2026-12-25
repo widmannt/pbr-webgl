@@ -110,8 +110,8 @@
             <canvas id="glCanvas"></canvas>
             <div id="message" role="alert" hidden></div>
             <div id="statusbar">
-                <span></span>
-                <span id="sampleCounter">0</span>
+                <span>Samples: <span id="sampleCounter">0</span></span>
+                <span><span id="sampleRate">0</span> samples/s</span>
             </div>
         </div>
 
@@ -127,6 +127,7 @@
     <script src="webgl-sampler.js"></script>
     <script src="webgl-renderer.js"></script>
     <script src="path-tracer.js"></script>
+    <script src="sample-scheduler.js"></script>
     <script src="mouse-drag-helper.js"></script>
     <script src="main.js"></script>
 </body>
