@@ -162,9 +162,10 @@ SamplerProgram.fragShaderSource = `
 
     vec3 sampleHemisphereCosine(vec3 normal) {
         float theta = TWOPI*nextRandom();
-        float u = 2.0*nextRandom() - 1.0;
-        return normalize(normal + vec3(sqrt(1.0 - u*u) * vec2(cos(theta), sin(theta)), u));
-    } // Source: http://www.amietia.com/lambertnotangent.html
+        float u = nextRandom();
+        vec3 direction = vec3(sqrt(u) * vec2(cos(theta), sin(theta)), sqrt(1.0 - u));
+        return transformLocal(normalize(direction), normal); // The precision of sin() and cos() is limited.
+    }
 
     void offsetLocation(inout vec3 location, vec3 normal) {
         const float threshold = 1.0/32.0;
