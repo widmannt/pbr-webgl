@@ -418,37 +418,6 @@ SamplerProgram.fragShaderSource = `
         return Primitive[](s1, s2);
     }
 
-    void intersectLensInterface(vec3 location, vec3 direction, float diameter, float curvature, float eta, inout Ray r, inout Interaction i) {
-        vec3 center = location + curvature*direction;
-        vec3[2] locations;
-        vec3[2] normals;
-        vec2 I = intersectSphere(center, abs(curvature), r, locations, normals);
-
-        float s = sign(curvature);
-        vec2 CosTheta = -s*vec2(dot(normals[0], direction), dot(normals[1], direction));
-        vec2 CosTheta2 = CosTheta*CosTheta;
-        float a = 0.5*diameter/abs(curvature);
-        float b = 1.0 - a*a;
-
-        bvec2 valid = bvec2(
-            I[0] > 0.0 && CosTheta[0] >= 0.0 && CosTheta2[0] >= b,
-            I[1] > 0.0 && CosTheta[1] >= 0.0 && CosTheta2[1] >= b
-        );
-
-        int index = int(!valid[0]);
-        float t = valid[index] ? I[index] : 0.0;
-
-        if (0.0 < t && t < r.t) {
-            r.t = t;
-            i = Interaction(r.direction, locations[index], s*normals[index], GLASS(eta));
-        }
-    }
-
-    void intersectLens(vec3 location, vec3 direction, float diameter, float thickness, vec2 radii, float refractiveIndex, inout Ray r, inout Interaction i) {
-        intersectLensInterface(location, direction, diameter, radii[0], refractiveIndex, r, i);
-        intersectLensInterface(location + thickness*direction, direction, diameter, radii[1], 1.0/refractiveIndex, r, i);
-    }
-
     const Primitive light = SPHERE(vec3(0.0, 0.0, 5.0), 0.5, EMISSIVE(1.0, 1.0, 1.0, 15.0));
 
     Interaction traceRay(inout Ray r) {
