@@ -1,9 +1,6 @@
 class PathTracer {
 
     constructor(gl) {
-        this.MODE_SAMPLE = 0;
-        this.MODE_RENDER = 1;
-
         this.gl = gl;
         this.glUtils = WebGL2Utils.from(gl);
 
@@ -25,20 +22,17 @@ class PathTracer {
     initResources() {
         const gl = this.gl;
 
-        this.mode = undefined;
         this.pixelDataTextures = undefined;
 
         this.framebuffer = gl.createFramebuffer();
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.framebuffer);
-
-        this.framebufferComplete = false;
-        this.pixelDataInvalid = false;
         this.inputTextureIndex = 0;
 
         this.samplerProgram = new SamplerProgram(gl);
         this.rendererProgram = new RendererProgram(gl);
 
-        this.nSample = 0;
+        this.nSample = 0; // Number of finished samples
+        this.nextRow = 0; // Progress of the current sample
+        this.image = null; // Replaced by a new object for every finished sample
 
         this.updateCamera();
         //this.samplerProgram.uniforms.bounces = 10; //TODO: This should be configurable.
@@ -46,16 +40,14 @@ class PathTracer {
     }
 
     updateResolution(resolution) {
-        const {buffer: bufferResolution, changed} = this.glUtils.updateResolution(resolution);
-        this.bufferResolution = bufferResolution;
+        const changed = this.bufferResolution === undefined
+            || this.bufferResolution[0] !== resolution[0] || this.bufferResolution[1] !== resolution[1];
+        this.bufferResolution = resolution;
 
         if (changed || this.pixelDataTextures === undefined) {
             if (this.pixelDataTextures !== undefined) {
                 this.pixelDataTextures.forEach(texture => this.gl.deleteTexture(texture));
             }
-            // The new textures are initialized with zeros and not attached yet, so there is nothing to clear.
-            this.framebufferComplete = false;
-            this.pixelDataInvalid = false;
 
             this.pixelDataTextures = [this.gl.createTexture(), this.gl.createTexture()];
 
@@ -68,6 +60,8 @@ class PathTracer {
             });
 
             this.nSample = 0;
+            this.nextRow = 0;
+            this.image = null;
 
             return true;
         }
@@ -103,63 +97,93 @@ class PathTracer {
             this.camera.target[2] + this.camera.distance * cameraZ[2]
         ];
 
-        this.samplerProgram.setCamera(location, this.camera.focalLength, cameraX, cameraY, cameraZ);
-        this.clear();
+        this.cameraGeometry = [location, this.camera.focalLength, cameraX, cameraY, cameraZ];
+        this.cameraChanged = true;
     }
 
-    setMode(mode) {
-        if (this.mode === mode) return;
-
-        switch (mode) {
-            case this.MODE_SAMPLE:
-                this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, this.framebuffer);
-                this.samplerProgram.useProgram();
-                break;
-
-            case this.MODE_RENDER:
-                this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, null);
-                this.rendererProgram.useProgram();
-                this.rendererProgram.uniforms.pixelData = this.inputTextureIndex; // Last output as input
-                this.rendererProgram.updateUniforms();
-                break;
-
-            default:
-            // Will never happen.
-        }
-
-        this.mode = mode;
+    /**
+     * True if all resources are available and samplePart() can be called.
+     */
+    get isReady() {
+        return this.pixelDataTextures !== undefined;
     }
 
-    sample() {
-        this.setMode(this.MODE_SAMPLE);
+    /**
+     * The index of the sample that will be rendered by the next call of samplePart().
+     */
+    get nextSample() {
+        return this.cameraChanged && this.nextRow === 0 ? 0 : this.nSample;
+    }
 
-        if (this.pixelDataInvalid) {
-            this.gl.clear(this.gl.COLOR_BUFFER_BIT);
-            this.pixelDataInvalid = false;
+    /**
+     * Render the next rows of the current sample. When all rows are done, the result is available as this.image.
+     *
+     * @param {number} maxPixels The approximate number of pixels to render. This will be at least one row.
+     *
+     * @return {number} The actual number of pixels.
+     */
+    samplePart(maxPixels) {
+        // A sample that was started will always be finished before the camera is updated. Otherwise, there might not be any
+        // new image while the camera is moving.
+        if (this.cameraChanged && this.nextRow === 0) {
+            this.samplerProgram.setCamera(...this.cameraGeometry);
+            this.cameraChanged = false;
+            this.nSample = 0;
         }
 
+        if (this.nSample === 0 && this.nextRow === 0) this.startTime = performance.now();
+
+        const [width, height] = this.bufferResolution;
+        const rows = Math.min(height - this.nextRow, Math.max(1, Math.floor(maxPixels / width)));
         const outputTexture = this.pixelDataTextures[1 - this.inputTextureIndex];
+
+        this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, this.framebuffer);
         this.gl.framebufferTexture2D(
             this.gl.DRAW_FRAMEBUFFER, this.gl.COLOR_ATTACHMENT0, this.gl.TEXTURE_2D, outputTexture, 0);
-        this.framebufferComplete = true;
+        this.gl.viewport(0, 0, width, height);
 
+        this.samplerProgram.useProgram();
         this.samplerProgram.uniforms.pixelData = this.inputTextureIndex;
         this.samplerProgram.uniforms.nSample = this.nSample;
         this.samplerProgram.updateUniforms();
-        this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
 
-        this.nSample += 1;
-        this.inputTextureIndex = 1 - this.inputTextureIndex;
+        this.gl.enable(this.gl.SCISSOR_TEST);
+        this.gl.scissor(0, this.nextRow, width, rows);
+        this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
+        this.gl.disable(this.gl.SCISSOR_TEST);
+
+        this.nextRow += rows;
+        if (this.nextRow === height) {
+            this.nextRow = 0;
+            this.nSample += 1;
+            this.inputTextureIndex = 1 - this.inputTextureIndex;
+            this.image = {samples: this.nSample, startTime: this.startTime};
+        }
+
+        return rows * width;
     }
 
+    /**
+     * Draw the last finished sample to the canvas.
+     */
     render() {
-        this.setMode(this.MODE_RENDER);
-        this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
-    }
+        if (!this.isReady) return;
 
-    clear() {
-        if (this.framebufferComplete) this.pixelDataInvalid = true;
-        this.nSample = 0;
+        // Resizing clears the canvas, so this is delayed until there is a new image.
+        this.glUtils.updateResolution(this.bufferResolution);
+
+        this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, null);
+        this.gl.viewport(0, 0, ...this.bufferResolution);
+
+        if (this.image === null) {
+            this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+            return;
+        }
+
+        this.rendererProgram.useProgram();
+        this.rendererProgram.uniforms.pixelData = this.inputTextureIndex; // Last output as input
+        this.rendererProgram.updateUniforms();
+        this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
     }
 
 

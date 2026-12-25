@@ -51,86 +51,55 @@ function main() {
         const {canvas, gl} = initGl();
         const pathTracer = new PathTracer(gl);
 
-        let samplesPerFrame = 1;
-        let sync = null;
-        let requestId = null;
-        let rendererRunning = true;
+        const scheduler = new SampleScheduler(gl, pathTracer, targetSamples);
 
-        let pendingResolution;
+        let currentResolution;
         observeResolution(canvas, resolution, newResolution => {
-            // Resizing clears the canvas. This has to wait for the next frame, where a new image is rendered as well.
-            pendingResolution = newResolution;
-            startLoop();
+            currentResolution = newResolution;
+            if (scheduler.running) applyResolution(); // This discards the current image, so it has to wait while paused.
         });
 
-        function applyPendingResolution() {
-            if (pendingResolution === undefined) return;
-            if (pathTracer.updateResolution(pendingResolution)) {
+        function applyResolution() {
+            if (currentResolution === undefined || gl.isContextLost()) return;
+            if (pathTracer.updateResolution(currentResolution)) {
                 console.debug("buffer resolution: %dx%d", ...pathTracer.bufferResolution);
             }
-            pendingResolution = undefined;
+            scheduler.wake();
         }
 
-        function startLoop() {
-            if (requestId !== null || !rendererRunning || gl.isContextLost()) return;
-            requestId = requestAnimationFrame(nextFrame);
-        }
+        let displayedImage = null;
+        let displayTime = 0;
+        function nextFrame(timestamp) {
+            requestAnimationFrame(nextFrame);
 
-        function stopLoop() {
-            cancelAnimationFrame(requestId);
-            requestId = null;
-            gl.deleteSync(sync);
-            sync = null;
-        }
-
-        function nextFrame() {
-            requestId = requestAnimationFrame(nextFrame);
-
-            if (sync !== null) {
-                if (gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED) {
-                    console.debug("can't keep up");
-                    return;
-                }
-                gl.deleteSync(sync);
+            const image = pathTracer.image;
+            if (image !== null && image !== displayedImage
+                && timestamp - displayTime >= displayInterval(timestamp - image.startTime)) {
+                pathTracer.render();
+                displayedImage = image;
+                displayTime = timestamp;
+                updateSampleCounter(displayedImage.samples);
             }
 
-            // Moving the camera or changing the resolution resets the samples, so rendering continues automatically.
-            sync = renderFrame(samplesPerFrame);
-            updateSampleCounter(pathTracer.nSample);
+            updateSampleRate(timestamp, scheduler.finishedSamples);
         }
 
-        /**
-         * @return {?WebGLSync} A fence for the submitted commands or null if there was nothing to do.
-         */
-        function renderFrame(samples) {
-            applyPendingResolution();
-
-            if (pathTracer.nSample >= targetSamples) return null; // The final image is already on the canvas.
-
-            for (let i = 0; i < samples && pathTracer.nSample < targetSamples; ++i) {
-                pathTracer.sample();
-            }
-            pathTracer.render();
-
-            const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-            gl.flush();
-
-            return sync;
-        }
+        applyResolution();
+        scheduler.start();
+        requestAnimationFrame(nextFrame);
 
         canvas.addEventListener("webglcontextlost", event => {
             event.preventDefault(); // Otherwise, the context will not be restored.
-            stopLoop();
+            scheduler.reset();
             showMessage("The WebGL context was lost. Waiting for the browser to restore it.");
         });
 
         canvas.addEventListener("webglcontextrestored", () => {
             enableExtensions(gl);
             pathTracer.initResources();
-            updateSampleCounter(pathTracer.nSample);
-            if (pendingResolution === undefined) pendingResolution = pathTracer.bufferResolution;
+            updateSampleCounter(0);
             hideMessage();
-            startLoop();
+            if (scheduler.running) applyResolution();
         });
 
         document.getElementById("exportButton").addEventListener("click", () => {
@@ -139,25 +108,32 @@ function main() {
         });
 
         const rendererButton = document.getElementById("rendererButton");
-        rendererButton.addEventListener("click", () => toggleRendererStatus());
-
-        function toggleRendererStatus(override) {
-            const shouldRun = typeof override !== "undefined" ? override : !rendererRunning;
-
-            rendererRunning = shouldRun;
-            rendererButton.firstChild.data = shouldRun ? "Pause" : "Resume";
-
-            if (shouldRun) {
-                startLoop();
+        rendererButton.addEventListener("click", () => {
+            if (scheduler.running) {
+                scheduler.stop();
             } else {
-                stopLoop();
+                applyResolution();
+                scheduler.start();
             }
-        }
+            rendererButton.firstChild.data = scheduler.running ? "Pause" : "Resume";
+        });
 
-        initMouseListener(canvas, pathTracer);
+        initMouseListener(canvas, pathTracer, () => scheduler.wake());
     }
 
 
+
+    /**
+     * Drawing the image takes GPU time that is better spent on more samples. The longer an image is rendered, the less it
+     * changes, so it's sufficient to update it less often. While the camera is moving, every new image is displayed.
+     *
+     * @param {number} elapsed The time in ms since the first sample of the image was started.
+     *
+     * @return {number} The minimum time in ms between two updates of the canvas.
+     */
+    function displayInterval(elapsed) {
+        return Math.min(1000, 0.1 * elapsed);
+    }
 
     function initGl() {
         const canvas = document.getElementById("glCanvas");
@@ -222,7 +198,7 @@ function main() {
         document.getElementById("message").hidden = true;
     }
 
-    function initMouseListener(canvas, pathTracer) {
+    function initMouseListener(canvas, pathTracer, onCameraChanged) {
         const helper = new MouseDragHelper(document, canvas);
 
         const leftDragListener = {
@@ -234,6 +210,7 @@ function main() {
                 pathTracer.camera.theta += newMouseLocation[1] - this.lastMouseLocation[1];
                 pathTracer.camera.phi -= newMouseLocation[0] - this.lastMouseLocation[0];
                 pathTracer.updateCamera();
+                onCameraChanged();
 
                 this.lastMouseLocation = newMouseLocation;
             },
@@ -251,6 +228,7 @@ function main() {
                 const newMouseLocation = normalizeCoordinates(canvas, location);
                 pathTracer.camera.distance -= 10 * (newMouseLocation[1] - this.lastMouseLocation[1]);
                 pathTracer.updateCamera();
+                onCameraChanged();
 
                 this.lastMouseLocation = newMouseLocation;
             },
@@ -287,6 +265,17 @@ function main() {
     const sampleCounter = document.getElementById("sampleCounter");
     function updateSampleCounter(sample) {
         sampleCounter.firstChild.data = sample;
+    }
+
+    const sampleRate = document.getElementById("sampleRate");
+    let lastRateUpdate = {timestamp: 0, samples: 0};
+    function updateSampleRate(timestamp, samples) {
+        const elapsed = timestamp - lastRateUpdate.timestamp;
+        if (elapsed < 500) return;
+
+        const rate = 1000 * (samples - lastRateUpdate.samples) / elapsed;
+        sampleRate.firstChild.data = formatNumber(rate, rate < 10 ? 1 : 0);
+        lastRateUpdate = {timestamp, samples};
     }
 
     function round(number, precision) {

@@ -611,7 +611,8 @@ SamplerProgram.fragShaderSource = `
 
     void main() {
         vec2 resolution = vec2(textureSize(pixelData, 0));
-        vec4 storedData = texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0);
+        // The texture still contains the previous image when the first sample is rendered.
+        vec4 storedData = nSample > 0u ? texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
 
         vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
         vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
