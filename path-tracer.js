@@ -35,9 +35,8 @@ class PathTracer {
         this.image = null; // Replaced by a new object for every finished sample
 
         this.updateCamera();
-        // Paths are usually terminated much earlier by Russian roulette. This limit is a safeguard for paths that are not,
-        // e.g. because of repeated reflections inside of dielectrics. The value is not critical, but if it is too low, the
-        // image gets too dark.
+        // Paths are usually terminated much earlier by Russian roulette. This limit is a safeguard for the few paths that
+        // are not. The value is not critical, but if it is too low, the image gets too dark.
         this.samplerProgram.uniforms.bounces = 64; //TODO: This should be configurable.
     }
 

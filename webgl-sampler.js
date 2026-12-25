@@ -54,8 +54,7 @@ SamplerProgram.fragShaderSource = `
     const float NAN = intBitsToFloat(0x7fc00000);
 
     // Upper limit for the survival probability in Russian roulette. This ensures that paths are terminated even if all
-    // diffuse materials are perfectly reflective. Paths inside of dielectrics are only limited by the number of bounces.
-    // The value doesn't affect the expected result, only noise and render time.
+    // materials are perfectly reflective. It doesn't affect the expected result, only noise and render time.
     const float MAX_SURVIVAL_PROBABILITY = 0.95;
 
     struct Material {
@@ -69,7 +68,9 @@ SamplerProgram.fragShaderSource = `
 
     #define EMISSIVE(r, g, b, i) Material(M_EMISSIVE, i*vec4(r, g, b, 0.0))
     #define DIFFUSE(r, g, b) Material(M_DIFFUSE, vec4(r, g, b, 0.0))
-    #define GLASS(ior) Material(M_DIELECTRIC, vec4(1.0, 1.0, 1.0, ior))
+    #define GLASS(ior) ABSORBING_GLASS(ior, 0.0, 0.0, 0.0)
+    // r, g, b: Absorption coefficients, light is reduced to exp(-coefficient*distance) inside of the glass.
+    #define ABSORBING_GLASS(ior, r, g, b) Material(M_DIELECTRIC, vec4(r, g, b, ior))
 
     struct Ray {
         vec3 origin;
@@ -439,7 +440,7 @@ SamplerProgram.fragShaderSource = `
 
         if (0.0 < t && t < r.t) {
             r.t = t;
-            i = Interaction(r.direction, locations[index], s*normals[index], Material(M_DIELECTRIC, vec4(1.0, 1.0, 1.0, eta)));
+            i = Interaction(r.direction, locations[index], s*normals[index], GLASS(eta));
         }
     }
 
@@ -504,7 +505,13 @@ SamplerProgram.fragShaderSource = `
         return i.material.type == M_DIELECTRIC;
     }
 
-    Ray sampleBSDF(Interaction i, inout vec3 attenuation) {
+    /**
+     * Choose the direction for the next ray and update the state of the path:
+     *  - attenuation: is multiplied by the weight of the interaction
+     *  - etaScale: compensates for the part of the attenuation that is caused by refraction
+     *  - absorption: absorption coefficients of the current medium
+     */
+    Ray sampleBSDF(Interaction i, inout vec3 attenuation, inout float etaScale, inout vec3 absorption) {
         vec3 oNormal = orientedNormal(i);
         Ray incoming;
 
@@ -526,24 +533,26 @@ SamplerProgram.fragShaderSource = `
 
             case M_DIELECTRIC:
                 float cosTheta = -dot(i.outgoing, i.normal);
-                float eta = cosTheta > 0.0 ? 1.0/i.material.data[3] : i.material.data[3];
+                bool entering = cosTheta > 0.0;
+                float eta = entering ? 1.0/i.material.data[3] : i.material.data[3];
                 cosTheta = abs(cosTheta);
 
                 float f = dielectricReflectance(cosTheta, eta);
                 if (nextRandom() < f) {
                     offsetLocation(i.location, oNormal);
                     incoming = Ray(i.location, reflect(i.outgoing, oNormal), MAX_VALUE);
-                    // bsdf = f*i.material.data.rgb/abs(dot(i.outgoing, i.normal))
+                    // bsdf = f/abs(dot(incoming.direction, i.normal))
                     // pdf = f
                     // attenuation *= abs(dot(incoming.direction, i.normal))*bsdf/pdf
-                    attenuation *= i.material.data.rgb; // dot(i.outgoing, i.normal) == dot(incoming.direction, i.normal)
                 } else {
                     offsetLocation(i.location, -oNormal);
                     incoming = Ray(i.location, refract(i.outgoing, oNormal, eta), MAX_VALUE);
-                    // bsdf = (1.0 - f)*eta*eta*i.material.data.rgb/abs(dot(incoming.direction, i.normal))
+                    // bsdf = (1.0 - f)*eta*eta/abs(dot(incoming.direction, i.normal))
                     // pdf = 1.0 - f
                     // attenuation *= abs(dot(incoming.direction, i.normal))*bsdf/pdf
-                    attenuation *= eta*eta*i.material.data.rgb;
+                    attenuation *= eta*eta;
+                    etaScale /= eta*eta;
+                    absorption = entering ? i.material.data.rgb : vec3(0.0);
                 }
                 break;
 
@@ -598,6 +607,8 @@ SamplerProgram.fragShaderSource = `
     vec3 sampleGlobalIllumination(vec3 x, vec3 v) {
         vec3 radiance = vec3(0.0);
         vec3 beta = vec3(1.0);
+        float etaScale = 1.0;
+        vec3 absorption = vec3(0.0); // The camera is assumed to be outside of all objects.
 
         Ray ray = Ray(x, v, MAX_VALUE);
         bool specularBounce = false;
@@ -606,6 +617,8 @@ SamplerProgram.fragShaderSource = `
             Interaction i = traceRay(ray);
             if (ray.t >= MAX_VALUE) break;
 
+            beta *= exp(-absorption*ray.t); // Beer-Lambert law
+
             if (i.material.type == M_EMISSIVE && (b == 0u || specularBounce)) {
                 radiance += beta*i.material.data.rgb;
             }
@@ -613,15 +626,15 @@ SamplerProgram.fragShaderSource = `
 
             specularBounce = isDelta(i);
 
-            ray = sampleBSDF(i, beta);
+            ray = sampleBSDF(i, beta, etaScale, absorption);
 
             // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
             if (!isFinite(ray.origin) || !isFinite(ray.direction) || !isFinite(beta)) return vec3(NAN);
 
             // Russian roulette: Randomly terminate paths with a low contribution and increase the weight of the others to
-            // compensate for it. Only done for diffuse materials, because beta is temporarily reduced inside of dielectrics.
-            if (b >= 2u && i.material.type == M_DIFFUSE) {
-                float q = min(MAX_SURVIVAL_PROBABILITY, max(beta.r, max(beta.g, beta.b))); // Survival probability
+            // compensate for it. Refraction temporarily reduces beta inside of dielectrics, this has to be ignored.
+            if (b >= 2u) {
+                float q = min(MAX_SURVIVAL_PROBABILITY, etaScale*max(beta.r, max(beta.g, beta.b))); // Survival probability
                 if (nextRandom() >= q) break;
                 beta /= q;
             }
