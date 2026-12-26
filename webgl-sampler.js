@@ -44,6 +44,7 @@ SamplerProgram.fragShaderSource = `
     #version 300 es
 
     precision highp float;
+    precision highp int;
     precision highp sampler2DArray;
 
     const float PI = radians(180.0);
@@ -108,7 +109,7 @@ SamplerProgram.fragShaderSource = `
 
 
 
-    highp uint intHash(highp uint x) {
+    uint intHash(uint x) {
         x ^= x >> 17;
         x *= 0xED5AD4BBu;
         x ^= x >> 11;
@@ -119,15 +120,15 @@ SamplerProgram.fragShaderSource = `
         return x;
     } // Source: https://nullprogram.com/blog/2018/07/31/
 
-    highp float toFloat(highp uint m) {
+    float toFloat(uint m) {
         m &= 0x007FFFFFu; // Extract mantissa bits
         m |= 0x3F800000u; // Add mantissa bits to 1.0
         return uintBitsToFloat(m) - 1.0;
     } // Source: https://stackoverflow.com/a/17479300
 
-    highp uint rngIndex;
-    highp uint rngOffset;
-    highp float nextRandom() {
+    uint rngIndex;
+    uint rngOffset;
+    float nextRandom() {
         return toFloat(intHash(rngOffset + rngIndex++));
     }
 
@@ -158,7 +159,7 @@ SamplerProgram.fragShaderSource = `
         const float intScale = 256.0;
 
         vec3 o = intScale*normal;
-        highp ivec3 intOffset = ivec3(mix(o, -o, lessThan(location, vec3(0.0))));
+        ivec3 intOffset = ivec3(mix(o, -o, lessThan(location, vec3(0.0))));
         vec3 intOffsetLocation = intBitsToFloat(floatBitsToInt(location) + intOffset);
         vec3 floatOffsetLocation = location + floatScale*normal;
 
@@ -615,7 +616,7 @@ SamplerProgram.fragShaderSource = `
             texelFetch(pixelData, ivec3(gl_FragCoord.xy, 1), 0)
         );
 
-        highp uint nPx = uint(floor(gl_FragCoord.y)*resolution.x + floor(gl_FragCoord.x));
+        uint nPx = uint(floor(gl_FragCoord.y)*resolution.x + floor(gl_FragCoord.x));
 	    //rngOffset = nPx; // This is a piece of artwork!
         rngOffset = intHash(nPx);
         rngIndex = nSample == 0u ? 0u : floatBitsToUint(storedData[0][3]);

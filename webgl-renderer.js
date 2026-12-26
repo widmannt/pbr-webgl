@@ -27,9 +27,10 @@ RendererProgram.fragShaderSource = `
     #version 300 es
 
     precision highp float;
+    precision highp int;
     precision highp sampler2DArray;
 
-    uniform highp sampler2DArray pixelData;
+    uniform sampler2DArray pixelData;
     uniform uint samples;
 
     //uniform float blackLevel;
