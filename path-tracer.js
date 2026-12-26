@@ -31,8 +31,9 @@ class PathTracer {
         this.rendererProgram = new RendererProgram(gl);
 
         this.nSample = 0; // Number of finished samples
-        this.nextRow = 0; // Progress of the current sample
-        this.image = null; // Replaced by a new object for every finished sample
+        this.samplesPerPass = 1;
+        this.nextRow = 0; // Progress of the current pass
+        this.image = null; // Replaced by a new object for every finished pass
 
         this.updateCamera();
         // Paths are usually terminated much earlier by Russian roulette. This limit is a safeguard for the few paths that
@@ -113,29 +114,45 @@ class PathTracer {
      * The index of the sample that will be rendered by the next call of samplePart().
      */
     get nextSample() {
-        return this.cameraChanged && this.nextRow === 0 ? 0 : this.nSample;
+        return this.mustRestart ? 0 : this.nSample;
     }
 
     /**
-     * Render the next rows of the current sample. When all rows are done, the result is available as this.image.
-     *
-     * @param {number} maxPixels The approximate number of pixels to render. This will be at least one row.
-     *
-     * @return {number} The actual number of pixels.
+     * True if the camera was changed and the current pass doesn't have to be finished. Passes with a single sample are
+     * always finished before the camera is updated. Otherwise, there might not be any new image while the camera is moving.
      */
-    samplePart(maxPixels) {
-        // A sample that was started will always be finished before the camera is updated. Otherwise, there might not be any
-        // new image while the camera is moving.
-        if (this.cameraChanged && this.nextRow === 0) {
+    get mustRestart() {
+        return this.cameraChanged && (this.nextRow === 0 || this.samplesPerPass > 1);
+    }
+
+    /**
+     * Render the next rows of the current pass. When all rows are done, the result is available as this.image.
+     *
+     * A pass adds one or more samples to every pixel. Multiple samples are more efficient, but it takes longer until the
+     * result is available. Therefore, their number is limited to a fraction of the samples that are already finished.
+     *
+     * @param {number} maxPixels The approximate number of pixels to render, multiplied by the number of samples. This will
+     *     be at least one row.
+     * @param {number} maxSamples The maximum number of samples to add to every pixel, at least 1.
+     *
+     * @return {number} The actual number of pixels, multiplied by the number of samples.
+     */
+    samplePart(maxPixels, maxSamples) {
+        if (this.mustRestart) {
             this.samplerProgram.setCamera(...this.cameraGeometry);
             this.cameraChanged = false;
             this.nSample = 0;
+            this.nextRow = 0;
         }
 
-        if (this.nSample === 0 && this.nextRow === 0) this.startTime = performance.now();
+        if (this.nextRow === 0) {
+            if (this.nSample === 0) this.startTime = performance.now();
+            const samples = Math.floor(PathTracer.RELATIVE_UPDATE_INTERVAL * this.nSample);
+            this.samplesPerPass = Math.min(PathTracer.clamp(samples, 1, 32), maxSamples);
+        }
 
         const [width, height] = this.bufferResolution;
-        const rows = Math.min(height - this.nextRow, Math.max(1, Math.floor(maxPixels / width)));
+        const rows = Math.min(height - this.nextRow, Math.max(1, Math.floor(maxPixels / (width * this.samplesPerPass))));
         const outputTexture = this.pixelDataTextures[1 - this.inputTextureIndex];
 
         this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, this.framebuffer);
@@ -146,6 +163,7 @@ class PathTracer {
         this.samplerProgram.useProgram();
         this.samplerProgram.uniforms.pixelData = this.inputTextureIndex;
         this.samplerProgram.uniforms.nSample = this.nSample;
+        this.samplerProgram.uniforms.samplesPerPass = this.samplesPerPass;
         this.samplerProgram.updateUniforms();
 
         this.gl.enable(this.gl.SCISSOR_TEST);
@@ -156,12 +174,12 @@ class PathTracer {
         this.nextRow += rows;
         if (this.nextRow === height) {
             this.nextRow = 0;
-            this.nSample += 1;
+            this.nSample += this.samplesPerPass;
             this.inputTextureIndex = 1 - this.inputTextureIndex;
             this.image = {samples: this.nSample, startTime: this.startTime};
         }
 
-        return rows * width;
+        return rows * width * this.samplesPerPass;
     }
 
     /**

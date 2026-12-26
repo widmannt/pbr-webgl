@@ -86,6 +86,15 @@ SamplerProgram.fragShaderSource = `
         Material material;
     };
 
+    struct PathState {
+        Ray ray;
+        vec3 radiance; // Light that was collected so far
+        vec3 beta; // Weight of the light that arrives along the ray
+        vec4 medium; // Medium that contains the ray, same layout as the data of dielectrics
+        uint bounce;
+        bool includeEmission; // False if light sources were already sampled directly at the origin of the ray
+    };
+
     struct Primitive {
         uint type;
         vec3[4] data;
@@ -109,7 +118,8 @@ SamplerProgram.fragShaderSource = `
         vec3 cameraZ;
     };
 
-    uniform uint nSample;
+    uniform uint nSample; // Number of finished samples
+    uniform uint samplesPerPass;
     uniform sampler2D pixelData; // rgb: sum of all samples, a: number of samples
 
     out vec4 outputData;
@@ -141,14 +151,15 @@ SamplerProgram.fragShaderSource = `
         return uintBitsToFloat(m) - 1.0;
     } // Source: https://stackoverflow.com/a/17479300
 
-    uint rngIndex = 0u;
+    uint sampleIndex;
+    uint rngIndex;
     uvec4 rngBlock;
 
     // Every pixel and sample has its own sequence of random numbers, so no state has to be stored between samples. The
     // hash function yields a block of four numbers at once, any amount of numbers can be requested.
     float nextRandom() {
         uint i = rngIndex & 3u;
-        if (i == 0u) rngBlock = pcg4d(uvec4(gl_FragCoord.xy, nSample, rngIndex >> 2));
+        if (i == 0u) rngBlock = pcg4d(uvec4(gl_FragCoord.xy, sampleIndex, rngIndex >> 2));
         rngIndex += 1u;
         return toFloat(rngBlock[i] >> 9); // The upper bits are of higher quality.
     }
@@ -600,44 +611,57 @@ SamplerProgram.fragShaderSource = `
         return cosTheta*bsdf*directRadiance(i.location, incoming)/pdf;
     }
 
-    vec3 sampleGlobalIllumination(vec3 x, vec3 v) {
-        vec3 radiance = vec3(0.0);
-        vec3 beta = vec3(1.0);
-        vec4 medium = VACUUM; // The camera is assumed to be outside of all objects.
+    /**
+     * Start a new path at the camera for the current sample.
+     */
+    PathState startPath(vec2 resolution) {
+        rngIndex = 0u;
 
-        Ray ray = Ray(x, v, MAX_VALUE);
-        bool specularBounce = false;
+        vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
+        vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
+        vec3 direction = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
 
-        for (uint b = 0u; b <= bounces && beta != vec3(0.0); ++b) {
-            Interaction i = traceRay(ray);
-            if (ray.t >= MAX_VALUE) break;
+        // The camera is assumed to be outside of all objects.
+        return PathState(Ray(cameraLocation, direction, MAX_VALUE), vec3(0.0), vec3(1.0), VACUUM, 0u, true);
+    }
 
-            beta *= exp(-medium.rgb*distance(ray.origin, i.location)); // Beer-Lambert law
+    /**
+     * Add the light from the interaction to the path and choose the next ray.
+     *
+     * Returns false if the path is finished.
+     */
+    bool continuePath(inout PathState path, Interaction i) {
+        if (path.ray.t >= MAX_VALUE) return false;
 
-            if (i.material.type == M_EMISSIVE && (b == 0u || specularBounce)) {
-                radiance += beta*i.material.data.rgb;
-            }
-            radiance += beta*sampleDirectIllumination(i);
+        path.beta *= exp(-path.medium.rgb*distance(path.ray.origin, i.location)); // Beer-Lambert law
 
-            specularBounce = isDelta(i);
+        if (i.material.type == M_EMISSIVE && path.includeEmission) {
+            path.radiance += path.beta*i.material.data.rgb;
+        }
+        path.radiance += path.beta*sampleDirectIllumination(i);
 
-            ray = sampleBSDF(i, beta, medium);
+        path.includeEmission = isDelta(i); // Direct illumination is always 0 in this case.
 
-            // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
-            if (!isFinite(ray.origin) || !isFinite(ray.direction) || !isFinite(beta)) return vec3(NAN);
+        path.ray = sampleBSDF(i, path.beta, path.medium);
 
-            // Russian roulette: Randomly terminate paths with a low contribution and increase the weight of the others to
-            // compensate for it. Refraction temporarily reduces beta inside of dielectrics by the square of the refractive
-            // index, this has to be ignored.
-            if (b >= 2u) {
-                float contribution = medium[3]*medium[3]*max(beta.r, max(beta.g, beta.b));
-                float q = min(MAX_SURVIVAL_PROBABILITY, contribution); // Survival probability
-                if (nextRandom() >= q) break;
-                beta /= q;
-            }
+        // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
+        if (!isFinite(path.ray.origin) || !isFinite(path.ray.direction) || !isFinite(path.beta)) {
+            path.radiance = vec3(NAN);
+            return false;
         }
 
-        return radiance;
+        // Russian roulette: Randomly terminate paths with a low contribution and increase the weight of the others to
+        // compensate for it. Refraction temporarily reduces beta inside of dielectrics by the square of the refractive
+        // index, this has to be ignored.
+        if (path.bounce >= 2u) {
+            float contribution = path.medium[3]*path.medium[3]*max(path.beta.r, max(path.beta.g, path.beta.b));
+            float q = min(MAX_SURVIVAL_PROBABILITY, contribution); // Survival probability
+            if (nextRandom() >= q) return false;
+            path.beta /= q;
+        }
+
+        path.bounce += 1u;
+        return path.bounce <= bounces && path.beta != vec3(0.0);
     }
 
 
@@ -645,15 +669,22 @@ SamplerProgram.fragShaderSource = `
     void main() {
         vec2 resolution = vec2(textureSize(pixelData, 0));
         // The texture still contains the previous image when the first sample is rendered.
-        vec4 storedData = nSample > 0u ? texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
+        vec4 sum = nSample > 0u ? texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
 
-        vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
-        vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
+        // The GPU processes pixels in groups that have to wait for the slowest one. With multiple samples, a pixel starts
+        // the next path as soon as the previous one is finished, so the total amount of work is more balanced.
+        sampleIndex = nSample;
+        PathState path = startPath(resolution);
+        while (true) {
+            Interaction i = traceRay(path.ray);
+            if (!continuePath(path, i)) {
+                sum += vec4(path.radiance, 1.0);
+                sampleIndex += 1u;
+                if (sampleIndex >= nSample + samplesPerPass) break;
+                path = startPath(resolution);
+            }
+        }
 
-        //vec2 px = (2.0*gl_FragCoord.xy - resolution)/min(resolution.x, resolution.y);
-
-        vec3 rayDirection = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
-
-        outputData = storedData + vec4(sampleGlobalIllumination(cameraLocation, rayDirection), 1.0);
+        outputData = sum;
     }
 `;

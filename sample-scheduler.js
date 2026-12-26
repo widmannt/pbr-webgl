@@ -15,6 +15,8 @@
  * This is self-correcting: If there is not enough work to keep the GPU busy, all of it is finished within fenceDelay.
  * The measured speed is too low in this case, but maxPendingPixels still increases by a factor of up to
  * 1 + queueTime / fenceDelay.
+ *
+ * Pixels are counted once for every sample.
  */
 class SampleScheduler {
 
@@ -112,7 +114,8 @@ class SampleScheduler {
     refill(maxPixels) {
         let batchPixels = 0;
         for (let i = 0; i < this.maxDrawCalls && maxPixels >= this.batchPixels && this.hasWork(); ++i) {
-            batchPixels += this.pathTracer.samplePart(this.batchPixels - batchPixels);
+            const maxSamples = this.targetSamples - this.pathTracer.nextSample;
+            batchPixels += this.pathTracer.samplePart(this.batchPixels - batchPixels, maxSamples);
             if (batchPixels >= this.batchPixels) {
                 this.addFence(batchPixels);
                 maxPixels -= batchPixels;
