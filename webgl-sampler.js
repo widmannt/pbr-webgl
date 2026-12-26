@@ -48,7 +48,6 @@ SamplerProgram.fragShaderSource = `
 
     const float PI = radians(180.0);
     const float TWOPI = 2.0*PI;
-    const float FOURPI = 4.0*PI;
     const float MAX_VALUE = intBitsToFloat(0x7f7fffff);
     const float INF = intBitsToFloat(0x7f800000);
     const float NAN = intBitsToFloat(0x7fc00000);
@@ -250,16 +249,28 @@ SamplerProgram.fragShaderSource = `
         return interval;
     } // Source: Eric Haines et al., "Precision Improvements for Ray/Sphere Intersection"
 
-    vec3 sampleSphere(vec3 center, float radius, out vec3 normal, out float area) {
-        float u1 = nextRandom();
-        float u2 = nextRandom();
-        float a = 2.0*sqrt(u1*(1.0 - u1));
-        float b = TWOPI*u2;
+    /**
+     * Choose a direction from the location towards the sphere. All directions within the cone that contains the visible
+     * part of the sphere are equally likely. The location has to be outside of the sphere.
+     *
+     * pdf: probability density with respect to solid angle
+     */
+    vec3 sampleSphere(vec3 center, float radius, vec3 location, out float pdf) {
+        vec3 f = center - location;
+        float d2 = dot(f, f);
 
-        normal = vec3(a*cos(b), a*sin(b), 1.0 - 2.0*u1);
-        area = FOURPI*radius*radius;
+        float sin2ThetaMax = radius*radius/d2;
+        float cosThetaMax = sqrt(max(0.0, 1.0 - sin2ThetaMax));
+        float h = sin2ThetaMax/(1.0 + cosThetaMax); // 1.0 - cosThetaMax, but precise for small angles
+        pdf = 1.0/(TWOPI*h);
 
-        return center + radius*normal;
+        float x = h*nextRandom(); // 1.0 - cosTheta
+        float phi = TWOPI*nextRandom();
+        float cosTheta = 1.0 - x;
+        float sin2Theta = x*(2.0 - x);
+
+        vec3 direction = vec3(sqrt(sin2Theta)*vec2(cos(phi), sin(phi)), cosTheta);
+        return normalize(transformLocal(direction, f/sqrt(d2)));
     }
 
     void intersectCylinder(vec3 pa, vec3 pb, float radius, Material m, inout Ray r, inout Interaction i) {
@@ -325,14 +336,13 @@ SamplerProgram.fragShaderSource = `
         }
     }
 
-    vec3 samplePrimitive(Primitive p, out vec3 normal, out float area) {
+    vec3 samplePrimitive(Primitive p, vec3 location, out float pdf) {
         switch (p.type) {
-            case P_HALFSPACE:
-                return vec3(0.0); // Not implemented.
             case P_SPHERE:
-                return sampleSphere(p.data[0], p.data[1][0], normal, area);
-            default:
-                // Invalid primitive type.
+                return sampleSphere(p.data[0], p.data[1][0], location, pdf);
+            case P_HALFSPACE: // Not implemented.
+            default: // Invalid primitive type.
+                pdf = INF;
                 return vec3(0.0);
         }
     }
@@ -455,15 +465,18 @@ SamplerProgram.fragShaderSource = `
         return i;
     } // Scene is hard coded here.
 
-    vec3 sampleLights(out float area, out vec3 emission, out vec3 normal) {
-        emission = light.material.data.rgb; // For multiple lights, multiply by the number of lights.
-        return samplePrimitive(light, normal, area);
+    vec3 sampleLights(vec3 location, out float pdf) {
+        // For multiple lights, choose one of them and use the average pdf of all lights for the resulting direction.
+        return samplePrimitive(light, location, pdf);
     }
 
-    float visibility(vec3 location, vec3 direction, float d) {
-        Ray ray = Ray(location, direction, d);
-        traceRay(ray);
-        return ray.t < d ? 0.0 : 1.0;
+    /**
+     * The light that arrives directly from a light source in this direction, 0 if something else is in front of it.
+     */
+    vec3 directRadiance(vec3 location, vec3 direction) {
+        Ray ray = Ray(location, direction, MAX_VALUE);
+        Interaction i = traceRay(ray);
+        return ray.t < MAX_VALUE && i.material.type == M_EMISSIVE ? i.material.data.rgb : vec3(0.0);
     }
 
     float dielectricReflectance(float cosThetaI, float eta) {
@@ -566,24 +579,17 @@ SamplerProgram.fragShaderSource = `
     }
 
     vec3 sampleDirectIllumination(Interaction i) {
-        offsetLocation(i.location, orientedNormal(i));
+        vec3 oNormal = orientedNormal(i);
+        offsetLocation(i.location, oNormal);
 
-        float area;
-        vec3 emission;
-        vec3 normal;
-        vec3 location = sampleLights(area, emission, normal);
-        offsetLocation(location, dot(location - i.location, normal) > 0.0 ? -normal : normal);
-
-        vec3 incoming = location - i.location;
-        float d = length(incoming);
-        incoming /= d;
+        float pdf;
+        vec3 incoming = sampleLights(i.location, pdf);
 
         vec3 bsdf = evaluateBSDF(i, incoming);
-        float cosThetaL = abs(dot(incoming, normal));
-        if (bsdf == vec3(0.0) || cosThetaL == 0.0) return vec3(0.0);
+        float cosTheta = dot(incoming, oNormal);
+        if (bsdf == vec3(0.0) || cosTheta <= 0.0) return vec3(0.0);
 
-        float pdf = (d*d)/(cosThetaL*area);
-        return abs(dot(incoming, i.normal))*bsdf*visibility(i.location, incoming, d)*emission/pdf;
+        return cosTheta*bsdf*directRadiance(i.location, incoming)/pdf;
     }
 
     vec3 sampleGlobalIllumination(vec3 x, vec3 v) {
