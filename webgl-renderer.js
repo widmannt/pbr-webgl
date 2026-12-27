@@ -4,6 +4,8 @@ class RendererProgram extends WebGL2ProgramContainer {
         const program = WebGL2Utils.from(gl).createProgramFromSources(
             RendererProgram.vertShaderSource.trim(), RendererProgram.fragShaderSource.trim());
         super(gl, program);
+
+        gl.drawingBufferColorSpace = "srgb"; // Has to match the output of the fragment shader.
     }
 
 }
