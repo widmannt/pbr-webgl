@@ -108,7 +108,8 @@ SamplerProgram.fragShaderSource = `
     #define HALFSPACE(location, normal, material) Primitive(P_HALFSPACE, vec3[](location, normal, vec3(0.0), vec3(0.0)), material)
     #define SPHERE(center, radius, material) Primitive(P_SPHERE, vec3[](center, vec3(radius, 0.0, 0.0), vec3(0.0), vec3(0.0)), material)
 
-    uniform uint bounces;
+    uniform bool russianRoulette; // If disabled, paths are only terminated by the maximum number of bounces.
+    uniform uint maxBounces;
 
     uniform CameraGeometry {
         vec3 cameraLocation;
@@ -653,7 +654,7 @@ SamplerProgram.fragShaderSource = `
         // Russian roulette: Randomly terminate paths with a low contribution and increase the weight of the others to
         // compensate for it. Refraction temporarily reduces beta inside of dielectrics by the square of the refractive
         // index, this has to be ignored.
-        if (path.bounce >= 2u) {
+        if (russianRoulette && path.bounce >= 2u) {
             float contribution = path.medium[3]*path.medium[3]*max(path.beta.r, max(path.beta.g, path.beta.b));
             float q = min(MAX_SURVIVAL_PROBABILITY, contribution); // Survival probability
             if (nextRandom() >= q) return false;
@@ -661,7 +662,7 @@ SamplerProgram.fragShaderSource = `
         }
 
         path.bounce += 1u;
-        return path.bounce <= bounces && path.beta != vec3(0.0);
+        return path.bounce <= maxBounces && path.beta != vec3(0.0);
     }
 
 

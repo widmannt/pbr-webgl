@@ -126,6 +126,7 @@ function main() {
         });
 
         initMouseListener(canvas, pathTracer, () => scheduler.wake());
+        initSettings(pathTracer, () => scheduler.wake());
     }
 
 
@@ -242,6 +243,39 @@ function main() {
 
         helper.addMouseDragListener(leftDragListener);
         helper.addMouseDragListener(middleDragListener);
+    }
+
+    /**
+     * Connect the controls with the settings of the path tracer. They have the same names.
+     */
+    function initSettings(pathTracer, onSettingsChanged) {
+        function updateSetting(name, value) {
+            pathTracer.updateSettings({[name]: value});
+            onSettingsChanged();
+        }
+
+        const formats = {
+            maxBounces: value => formatNumber(value, 0)
+        };
+
+        for (const [name, format] of Object.entries(formats)) {
+            const slider = document.getElementById(name);
+            const output = document.getElementById(name + "Value");
+
+            slider.value = pathTracer.settings[name];
+            output.value = format(slider.valueAsNumber);
+
+            slider.addEventListener("input", () => {
+                output.value = format(slider.valueAsNumber);
+                updateSetting(name, slider.valueAsNumber);
+            });
+        }
+
+        const russianRoulette = document.getElementById("russianRoulette");
+        russianRoulette.checked = pathTracer.settings.russianRoulette;
+        russianRoulette.addEventListener("change", () => {
+            updateSetting("russianRoulette", russianRoulette.checked);
+        });
     }
 
     const toolbar = document.getElementById("toolbar");

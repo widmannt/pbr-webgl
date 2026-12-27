@@ -7,6 +7,21 @@
     <title>Physically Based Rendering on the GPU using Path Tracing</title>
 
     <style type="text/css">
+        :root {
+            color-scheme: light dark;
+            --background-color: hsl(0, 0%, 98%);
+            --text-color: hsl(0, 0%, 35%);
+            --shadow-color: rgba(0, 0, 0, 0.1);
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --background-color: hsl(0, 0%, 11%);
+                --text-color: hsl(0, 0%, 75%);
+                --shadow-color: rgba(0, 0, 0, 0.5);
+            }
+        }
+
         * {
             margin: 0;
             padding: 0;
@@ -23,7 +38,8 @@
             min-height: 100%;
             display: flex;
             flex-direction: row;
-            background: hsl(0, 0%, 98%);
+            color: var(--text-color);
+            background: var(--background-color);
         }
 
         .column {
@@ -41,14 +57,13 @@
             justify-content: center;
             font-family: sans-serif;
             font-size: 24pt;
-            color: hsl(0, 0%, 35%);
         }
 
         #applet {
             position: relative;
             margin-left: auto;
             margin-right: auto;
-            box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+            box-shadow: 0 1px 2px var(--shadow-color);
         }
 
         #glCanvas {
@@ -82,6 +97,23 @@
             background-color: hsl(0, 0%, 35%);
         }
 
+        #settings {
+            margin: 1rem auto;
+            display: grid;
+            grid-template-columns: auto 15rem 7rem;
+            gap: 0.5rem 1rem;
+            align-items: center;
+            font-family: sans-serif;
+        }
+
+        #settings label {
+            grid-column: 1;
+        }
+
+        #settings input[type="checkbox"] {
+            justify-self: start;
+        }
+
         #toolbar {
             margin: auto;
             display: flex;
@@ -113,6 +145,15 @@
                 <span>Samples: <span id="sampleCounter">0</span></span>
                 <span><span id="sampleRate">0</span> samples/s</span>
             </div>
+        </div>
+
+        <div id="settings">
+            <label for="russianRoulette" title="Randomly terminate paths with a low contribution. Otherwise, all paths are traced up to the maximum length, which takes much longer.">Russian roulette</label>
+            <input id="russianRoulette" type="checkbox" autocomplete="off" />
+
+            <label for="maxBounces" title="The image gets too dark if this value is too low.">Maximum bounces</label>
+            <input id="maxBounces" type="range" min="0" max="128" step="1" autocomplete="off" />
+            <output id="maxBouncesValue" for="maxBounces"></output>
         </div>
 
         <div id="toolbar">

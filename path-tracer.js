@@ -12,6 +12,11 @@ class PathTracer {
             focalLength: 2,
         };
 
+        this.settings = {
+            russianRoulette: true,
+            maxBounces: PathTracer.MAX_BOUNCES
+        };
+
         this.initResources();
     }
 
@@ -36,9 +41,8 @@ class PathTracer {
         this.image = null; // Replaced by a new object for every finished pass
 
         this.updateCamera();
-        // Paths are usually terminated much earlier by Russian roulette. This limit is a safeguard for the few paths that
-        // are not. The value is not critical, but if it is too low, the image gets too dark.
-        this.samplerProgram.uniforms.bounces = 64; //TODO: This should be configurable.
+        this.updateSettings();
+        this.activeSettings = this.settings; // Used by the current pass, updated when starting over
     }
 
     updateResolution(resolution) {
@@ -100,7 +104,15 @@ class PathTracer {
         ];
 
         this.cameraGeometry = [location, this.camera.focalLength, cameraX, cameraY, cameraZ];
-        this.cameraChanged = true;
+        this.inputChanged = true;
+    }
+
+    /**
+     * Change some of the settings and start over, so the image only depends on the current values.
+     */
+    updateSettings(changes = {}) {
+        this.settings = {...this.settings, ...changes};
+        this.inputChanged = true;
     }
 
     /**
@@ -118,11 +130,12 @@ class PathTracer {
     }
 
     /**
-     * True if the camera was changed and the current pass doesn't have to be finished. Passes with a single sample are
-     * always finished before the camera is updated. Otherwise, there might not be any new image while the camera is moving.
+     * True if the camera or the settings were changed and the current pass doesn't have to be finished. Passes with a
+     * single sample are always finished before the changes are applied. Otherwise, there might not be any new image while
+     * the camera is moving.
      */
     get mustRestart() {
-        return this.cameraChanged && (this.nextRow === 0 || this.samplesPerPass > 1);
+        return this.inputChanged && (this.nextRow === 0 || this.samplesPerPass > 1);
     }
 
     /**
@@ -140,7 +153,10 @@ class PathTracer {
     samplePart(maxPixels, maxSamples) {
         if (this.mustRestart) {
             this.samplerProgram.setCamera(...this.cameraGeometry);
-            this.cameraChanged = false;
+            this.activeSettings = this.settings;
+            this.samplerProgram.uniforms.russianRoulette = this.activeSettings.russianRoulette;
+            this.samplerProgram.uniforms.maxBounces = this.activeSettings.maxBounces;
+            this.inputChanged = false;
             this.nSample = 0;
             this.nextRow = 0;
         }
@@ -222,3 +238,12 @@ class PathTracer {
  * longer an image is rendered, the less it changes, so it's sufficient to update it less often.
  */
 PathTracer.RELATIVE_UPDATE_INTERVAL = 0.1;
+
+/**
+ * Default value for the maximum number of times that a path changes its direction. If it is 0, there is only direct
+ * illumination.
+ *
+ * Paths are usually terminated much earlier by Russian roulette. This limit is a safeguard for the few paths that are
+ * not. The value is not critical, but if it is too low, the image gets too dark.
+ */
+PathTracer.MAX_BOUNCES = 64;
