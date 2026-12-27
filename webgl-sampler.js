@@ -150,7 +150,7 @@ SamplerProgram.commonSource = `
         return v;
     } // Source: Mark Jarzynski and Marc Olano, "Hash Functions for GPU Rendering"
 
-    float toFloat(uint m) {
+    vec4 toFloat(uvec4 m) {
         m &= 0x007FFFFFu; // Extract mantissa bits
         m |= 0x3F800000u; // Add mantissa bits to 1.0
         return uintBitsToFloat(m) - 1.0;
@@ -158,16 +158,22 @@ SamplerProgram.commonSource = `
 
     uvec2 rngSequence; // Identifies the path within the sample
     uint sampleIndex;
-    uint rngIndex;
-    uvec4 rngBlock;
 
     // Every path and sample has its own sequence of random numbers, so no state has to be stored between samples. The
-    // hash function yields a block of four numbers at once, any amount of numbers can be requested.
-    float nextRandom() {
-        uint i = rngIndex & 3u;
-        if (i == 0u) rngBlock = pcg4d(uvec4(rngSequence, sampleIndex, rngIndex >> 2));
-        rngIndex += 1u;
-        return toFloat(rngBlock[i] >> 9); // The upper bits are of higher quality.
+    // hash function yields a block of four numbers at once.
+    //
+    // Every decision always uses the same numbers of the sequence, no matter what happened before: Block 0 is used for
+    // the start of the path, followed by two blocks for every interaction.
+    vec4 randomBlock(uint index) {
+        return toFloat(pcg4d(uvec4(rngSequence, sampleIndex, index)) >> 9); // The upper bits are of higher quality.
+    }
+
+    vec4 randomForInteraction(uint bounce) {
+        return randomBlock(2u*bounce + 1u);
+    }
+
+    float randomForRoulette(uint bounce) {
+        return randomBlock(2u*bounce + 2u).x;
     }
 
     vec3 orientedNormal(Interaction i) {
@@ -185,9 +191,9 @@ SamplerProgram.commonSource = `
         return v.x*b1 + v.y*b2 + v.z*normal;
     } // Source: Tom Duff et al., "Building an Orthonormal Basis, Revisited"
 
-    vec3 sampleHemisphereCosine(vec3 normal) {
-        float theta = TWOPI*nextRandom();
-        float u = nextRandom();
+    vec3 sampleHemisphereCosine(vec3 normal, vec2 random) {
+        float theta = TWOPI*random.x;
+        float u = random.y;
         vec3 direction = vec3(sqrt(u) * vec2(cos(theta), sin(theta)), sqrt(1.0 - u));
         return transformLocal(normalize(direction), normal); // The precision of sin() and cos() is limited.
     }
@@ -273,7 +279,7 @@ SamplerProgram.commonSource = `
      *
      * pdf: probability density with respect to solid angle
      */
-    vec3 sampleSphere(vec3 center, float radius, vec3 location, out float pdf) {
+    vec3 sampleSphere(vec3 center, float radius, vec3 location, vec2 random, out float pdf) {
         vec3 f = center - location;
         float d2 = dot(f, f);
 
@@ -282,8 +288,8 @@ SamplerProgram.commonSource = `
         float h = sin2ThetaMax/(1.0 + cosThetaMax); // 1.0 - cosThetaMax, but precise for small angles
         pdf = 1.0/(TWOPI*h);
 
-        float x = h*nextRandom(); // 1.0 - cosTheta
-        float phi = TWOPI*nextRandom();
+        float x = h*random.x; // 1.0 - cosTheta
+        float phi = TWOPI*random.y;
         float cosTheta = 1.0 - x;
         float sin2Theta = x*(2.0 - x);
 
@@ -361,10 +367,10 @@ SamplerProgram.commonSource = `
         }
     }
 
-    vec3 samplePrimitive(Primitive p, vec3 location, out float pdf) {
+    vec3 samplePrimitive(Primitive p, vec3 location, vec2 random, out float pdf) {
         switch (p.type) {
             case P_SPHERE:
-                return sampleSphere(p.data[0], p.data[1][0], location, pdf);
+                return sampleSphere(p.data[0], p.data[1][0], location, random, pdf);
             case P_HALFSPACE: // Not implemented.
             default: // Invalid primitive type.
                 pdf = INF;
@@ -490,17 +496,17 @@ SamplerProgram.commonSource = `
         return i;
     } // Scene is hard coded here.
 
-    vec3 sampleLights(vec3 location, out float pdf) {
+    vec3 sampleLights(vec3 location, vec2 random, out float pdf) {
         // For multiple lights, choose one of them and use the average pdf of all lights for the resulting direction.
-        return samplePrimitive(light, location, pdf);
+        return samplePrimitive(light, location, random, pdf);
     }
 
     /**
      * Choose a location on the surface of the light source, all of them are equally likely.
      */
-    vec3 sampleLightSurface(out vec3 normal) {
-        float z = 1.0 - 2.0*nextRandom();
-        float phi = TWOPI*nextRandom();
+    vec3 sampleLightSurface(vec2 random, out vec3 normal) {
+        float z = 1.0 - 2.0*random.x;
+        float phi = TWOPI*random.y;
         normal = normalize(vec3(sqrt(max(0.0, 1.0 - z*z))*vec2(cos(phi), sin(phi)), z));
         return light.data[0] + light.data[1][0]*normal;
     }
@@ -547,7 +553,7 @@ SamplerProgram.commonSource = `
      *  - attenuation: is multiplied by the weight of the interaction
      *  - medium: is replaced if the path enters or leaves a dielectric
      */
-    Ray sampleBSDF(Interaction i, inout vec3 attenuation, inout vec4 medium) {
+    Ray sampleBSDF(Interaction i, vec2 random, inout vec3 attenuation, inout vec4 medium) {
         vec3 oNormal = orientedNormal(i);
         Ray incoming;
 
@@ -560,7 +566,7 @@ SamplerProgram.commonSource = `
 
             case M_DIFFUSE:
                 offsetLocation(i.location, oNormal);
-                incoming = Ray(i.location, sampleHemisphereCosine(oNormal), MAX_VALUE);
+                incoming = Ray(i.location, sampleHemisphereCosine(oNormal, random), MAX_VALUE);
                 // bsdf = i.material.data.rgb/PI
                 // pdf = abs(dot(incoming.direction, i.normal))/PI
                 // attenuation *= abs(dot(incoming.direction, i.normal))*bsdf/pdf
@@ -574,7 +580,7 @@ SamplerProgram.commonSource = `
                 cosTheta = abs(cosTheta);
 
                 float f = dielectricReflectance(cosTheta, eta);
-                if (nextRandom() < f) {
+                if (random.x < f) {
                     offsetLocation(i.location, oNormal);
                     incoming = Ray(i.location, reflect(i.outgoing, oNormal), MAX_VALUE);
                     // bsdf = f/abs(dot(incoming.direction, i.normal))
@@ -618,12 +624,12 @@ SamplerProgram.commonSource = `
         return bsdf;
     }
 
-    vec3 sampleDirectIllumination(Interaction i) {
+    vec3 sampleDirectIllumination(Interaction i, vec2 random) {
         vec3 oNormal = orientedNormal(i);
         offsetLocation(i.location, oNormal);
 
         float pdf;
-        vec3 incoming = sampleLights(i.location, pdf);
+        vec3 incoming = sampleLights(i.location, random, pdf);
 
         vec3 bsdf = evaluateBSDF(i, incoming);
         float cosTheta = dot(incoming, oNormal);
@@ -678,8 +684,8 @@ SamplerProgram.commonSource = `
      *
      * Returns false if the path is finished.
      */
-    bool scatter(inout PathState path, Interaction i) {
-        path.ray = sampleBSDF(i, path.beta, path.medium);
+    bool scatter(inout PathState path, Interaction i, vec2 random) {
+        path.ray = sampleBSDF(i, random, path.beta, path.medium);
 
         // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
         if (!isFinite(path.ray.origin) || !isFinite(path.ray.direction) || !isFinite(path.beta)) {
@@ -693,7 +699,7 @@ SamplerProgram.commonSource = `
         if (russianRoulette && path.bounce >= 2u) {
             float contribution = path.medium[3]*path.medium[3]*max(path.beta.r, max(path.beta.g, path.beta.b));
             float q = min(MAX_SURVIVAL_PROBABILITY, contribution); // Survival probability
-            if (nextRandom() >= q) return false;
+            if (randomForRoulette(path.bounce) >= q) return false;
             path.beta /= q;
         }
 
@@ -717,9 +723,8 @@ SamplerProgram.fragShaderSource = `
      */
     PathState startPath() {
         rngSequence = uvec2(gl_FragCoord.xy);
-        rngIndex = 0u;
 
-        vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
+        vec2 pxLocation = randomBlock(0u).xy - vec2(0.5);
         vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
         vec3 direction = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
 
@@ -736,17 +741,18 @@ SamplerProgram.fragShaderSource = `
         if (path.ray.t >= MAX_VALUE) return false;
 
         absorb(path, i);
+        vec4 random = randomForInteraction(path.bounce);
 
         if (i.material.type == M_EMISSIVE && path.includeEmission) {
             path.radiance += path.emissionWeight*path.beta*i.material.data.rgb;
         }
-        path.radiance += path.beta*sampleDirectIllumination(i);
+        path.radiance += path.beta*sampleDirectIllumination(i, random.xy);
 
         path.includeEmission = isDelta(i); // Direct illumination is always 0 in this case.
         // Paths from the light source can't be connected to the camera at a dielectric.
         if (path.bounce == 0u && !isDelta(i)) path.emissionWeight = heuristicWeight(lightPathDensityRatio(i));
 
-        return scatter(path, i);
+        return scatter(path, i, random.zw);
     }
 
 

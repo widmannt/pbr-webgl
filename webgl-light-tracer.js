@@ -26,13 +26,14 @@ LightTracerProgram.vertShaderSource = `
     flat out vec3 radiance;
 
     PathState startLightPath() {
+        vec4 random = randomBlock(0u);
         vec3 normal;
-        vec3 location = sampleLightSurface(normal);
+        vec3 location = sampleLightSurface(random.xy, normal);
         offsetLocation(location, normal);
 
         // The light source is assumed to be outside of all objects.
-        return PathState(
-            Ray(location, sampleHemisphereCosine(normal), MAX_VALUE), vec3(0.0), vec3(1.0), VACUUM, 0u, false, 0.0);
+        Ray ray = Ray(location, sampleHemisphereCosine(normal, random.zw), MAX_VALUE);
+        return PathState(ray, vec3(0.0), vec3(1.0), VACUUM, 0u, false, 0.0);
     }
 
     /**
@@ -70,7 +71,6 @@ LightTracerProgram.vertShaderSource = `
         uint index = uint(gl_VertexID);
         sampleIndex = nSample + index/lightPaths;
         rngSequence = uvec2(index % lightPaths, 0xffffffffu); // Different from all pixels
-        rngIndex = 0u;
 
         // A point can only contribute to a single pixel, so choose one of the interactions. The probability is
         // proportional to the contribution.
@@ -88,6 +88,7 @@ LightTracerProgram.vertShaderSource = `
             if (path.bounce == 0u && !isDelta(i)) break; // Already sampled by the paths from the camera.
 
             absorb(path, i);
+            vec4 random = randomForInteraction(path.bounce);
 
             vec2 pixel;
             if (!isDelta(i) && projectToImage(i.location, pixel)) {
@@ -98,7 +99,7 @@ LightTracerProgram.vertShaderSource = `
                 vec3 value = heuristicWeight(inverseRatio)*PI*path.beta*evaluateBSDF(i, -path.ray.direction)*inverseRatio;
                 float importance = max(value.r, max(value.g, value.b));
                 sumImportance += importance;
-                if (importance > 0.0 && nextRandom()*sumImportance < importance) {
+                if (importance > 0.0 && random.x*sumImportance < importance) {
                     chosen = i;
                     chosenPixel = pixel;
                     chosenRadiance = value;
@@ -106,7 +107,7 @@ LightTracerProgram.vertShaderSource = `
                 }
             }
 
-            if (!scatter(path, i)) {
+            if (!scatter(path, i, random.zw)) {
                 if (!isFinite(path.radiance)) {
                     // Make the error visible in the center of the image.
                     gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
