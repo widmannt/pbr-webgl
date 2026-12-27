@@ -43,7 +43,14 @@ function main() {
     });
     urlParamKeys.forEach(key => console.warn("Unknown parameter: " + key));
 
-    document.addEventListener("DOMContentLoaded", renderer);
+    document.addEventListener("DOMContentLoaded", () => {
+        try {
+            renderer();
+        } catch (error) {
+            showMessage(error.message);
+            throw error;
+        }
+    });
 
 
 
@@ -151,9 +158,7 @@ function main() {
     }
 
     function enableExtensions(gl) {
-        if (gl.getExtension("EXT_color_buffer_float") === null) {
-            throw Error("Extension not supported: EXT_color_buffer_float");
-        }
+        WebGL2Utils.from(gl).requireExtensions("EXT_color_buffer_float");
     }
 
     /**
@@ -177,9 +182,7 @@ function main() {
         }
 
         if (!("ResizeObserverEntry" in window && "devicePixelContentBoxSize" in ResizeObserverEntry.prototype)) {
-            const message = "Your browser is not supported: ResizeObserver with device-pixel-content-box is required.";
-            showMessage(message);
-            throw Error(message);
+            throw Error("Your browser is not supported: ResizeObserver with device-pixel-content-box is required.");
         }
 
         new ResizeObserver(entries => {

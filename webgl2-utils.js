@@ -5,6 +5,20 @@ class WebGL2Utils {
     }
 
     /**
+     * Enable WebGL extensions. This has to be repeated when the context was restored.
+     *
+     * @param {...string} names The names of the extensions.
+     *
+     * @throws {Error} If any of the extensions is not supported.
+     */
+    requireExtensions(...names) {
+        const missing = names.filter(name => this.gl.getExtension(name) === null);
+        if (missing.length > 0) {
+            throw Error("WebGL extensions not supported: " + missing.join(", "));
+        }
+    }
+
+    /**
      * Create and compile a shader.
      *
      * @param {string} source The GLSL source code for the shader.
