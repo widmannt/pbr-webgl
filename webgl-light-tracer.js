@@ -7,9 +7,9 @@
  */
 class LightTracerProgram extends WebGL2ProgramContainer {
 
-    constructor(gl) {
+    constructor(gl, macros) {
         const program = WebGL2Utils.from(gl).createProgramFromSources(
-            LightTracerProgram.vertShaderSource.trim(), LightTracerProgram.fragShaderSource.trim());
+            LightTracerProgram.vertShaderSource.trim(), LightTracerProgram.fragShaderSource.trim(), macros);
         super(gl, program);
 
         gl.uniformBlockBinding(
@@ -22,6 +22,8 @@ LightTracerProgram.vertShaderSource = `
     #version 300 es
 
     ${SamplerProgram.commonSource}
+
+    uniform uvec2 firstLightPath; // Number of paths that were finished by previous passes, lower and upper 32 bits
 
     flat out vec3 radiance;
 
@@ -68,9 +70,11 @@ LightTracerProgram.vertShaderSource = `
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0); // Outside of the image
         radiance = vec3(0.0);
 
-        uint index = uint(gl_VertexID);
-        sampleIndex = nSample + index/lightPaths;
-        rngSequence = uvec2(index % lightPaths, 0xffffffffu); // Different from all pixels
+        // There is one sequence for the whole image, so the paths of every sample are evenly distributed. A new one is used
+        // when there are no more indices left. All of them are different from the sequences of the pixels.
+        uint index = firstLightPath.x + uint(gl_VertexID);
+        uint overflow = index < firstLightPath.x ? 1u : 0u;
+        startSequence(uvec2(firstLightPath.y + overflow, 0xffffffffu), index);
 
         // A point can only contribute to a single pixel, so choose one of the interactions. The probability is
         // proportional to the contribution.

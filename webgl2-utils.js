@@ -103,12 +103,17 @@ class WebGL2Utils {
      *
      * @param {string} vertShaderSource The GLSL source code for the vertex shader.
      * @param {string} fragShaderSource The GLSL source code for the fragment shader.
+     * @param {!Object<string, (string|number)>} [macros] Preprocessor macros to define in both shaders. The first line of
+     *     the source code has to be the #version directive.
      *
      * @return {!WebGLProgram} The program.
      */
-    createProgramFromSources(vertShaderSource, fragShaderSource) {
-        const vertexShader = this.compileShader(vertShaderSource, this.gl.VERTEX_SHADER);
-        const fragmentShader = this.compileShader(fragShaderSource, this.gl.FRAGMENT_SHADER);
+    createProgramFromSources(vertShaderSource, fragShaderSource, macros = {}) {
+        const defines = Object.entries(macros).map(([name, value]) => `#define ${name} ${value}\n`).join("");
+        const addDefines = source => source.replace(/^.*\n/, versionLine => versionLine + defines);
+
+        const vertexShader = this.compileShader(addDefines(vertShaderSource), this.gl.VERTEX_SHADER);
+        const fragmentShader = this.compileShader(addDefines(fragShaderSource), this.gl.FRAGMENT_SHADER);
 
         return this.createProgram(vertexShader, fragmentShader);
     }

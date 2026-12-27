@@ -1,10 +1,10 @@
 class SamplerProgram extends WebGL2ProgramContainer {
 
-    constructor(gl) {
+    constructor(gl, macros) {
         const glUtils = WebGL2Utils.from(gl);
 
         const program = glUtils.createProgramFromSources(
-            SamplerProgram.vertShaderSource.trim(), SamplerProgram.fragShaderSource.trim());
+            SamplerProgram.vertShaderSource.trim(), SamplerProgram.fragShaderSource.trim(), macros);
 
         super(gl, program);
 
@@ -125,7 +125,6 @@ SamplerProgram.commonSource = `
     };
 
     uniform vec2 resolution;
-    uniform uint nSample; // Number of finished samples
     uniform uint lightPaths; // Number of paths per sample that start at the light source, for the whole image
     uniform float heuristicExponent; // 1: balance heuristic, 2: power heuristic
 
@@ -136,45 +135,7 @@ SamplerProgram.commonSource = `
         return all(lessThan(floatBitsToUint(v) & 0x7fffffffu, uvec3(0x7f800000u)));
     }
 
-    uvec4 pcg4d(uvec4 v) {
-        v = v*1664525u + 1013904223u;
-        v.x += v.y*v.w;
-        v.y += v.z*v.x;
-        v.z += v.x*v.y;
-        v.w += v.y*v.z;
-        v ^= v >> 16u;
-        v.x += v.y*v.w;
-        v.y += v.z*v.x;
-        v.z += v.x*v.y;
-        v.w += v.y*v.z;
-        return v;
-    } // Source: Mark Jarzynski and Marc Olano, "Hash Functions for GPU Rendering"
-
-    vec4 toFloat(uvec4 m) {
-        m &= 0x007FFFFFu; // Extract mantissa bits
-        m |= 0x3F800000u; // Add mantissa bits to 1.0
-        return uintBitsToFloat(m) - 1.0;
-    } // Source: https://stackoverflow.com/a/17479300
-
-    uvec2 rngSequence; // Identifies the path within the sample
-    uint sampleIndex;
-
-    // Every path and sample has its own sequence of random numbers, so no state has to be stored between samples. The
-    // hash function yields a block of four numbers at once.
-    //
-    // Every decision always uses the same numbers of the sequence, no matter what happened before: Block 0 is used for
-    // the start of the path, followed by two blocks for every interaction.
-    vec4 randomBlock(uint index) {
-        return toFloat(pcg4d(uvec4(rngSequence, sampleIndex, index)) >> 9); // The upper bits are of higher quality.
-    }
-
-    vec4 randomForInteraction(uint bounce) {
-        return randomBlock(2u*bounce + 1u);
-    }
-
-    float randomForRoulette(uint bounce) {
-        return randomBlock(2u*bounce + 2u).x;
-    }
+    ${RandomNumbers.source}
 
     vec3 orientedNormal(Interaction i) {
         return dot(i.outgoing, i.normal) > 0.0 ? -i.normal : i.normal;
@@ -713,16 +674,17 @@ SamplerProgram.fragShaderSource = `
 
     ${SamplerProgram.commonSource}
 
+    uniform uint nSample; // Number of finished samples
     uniform uint samplesPerPass;
     uniform sampler2D pixelData; // rgb: sum of all samples, a: number of samples
 
     out vec4 outputData;
 
     /**
-     * Start a new path at the camera for the current sample.
+     * Start a new path at the camera.
      */
-    PathState startPath() {
-        rngSequence = uvec2(gl_FragCoord.xy);
+    PathState startPath(uint sampleIndex) {
+        startSequence(uvec2(gl_FragCoord.xy), sampleIndex); // Every pixel has its own sequence.
 
         vec2 pxLocation = randomBlock(0u).xy - vec2(0.5);
         vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
@@ -763,15 +725,15 @@ SamplerProgram.fragShaderSource = `
 
         // The GPU processes pixels in groups that have to wait for the slowest one. With multiple samples, a pixel starts
         // the next path as soon as the previous one is finished, so the total amount of work is more balanced.
-        sampleIndex = nSample;
-        PathState path = startPath();
+        uint sampleIndex = nSample;
+        PathState path = startPath(sampleIndex);
         while (true) {
             Interaction i = traceRay(path.ray);
             if (!continuePath(path, i)) {
                 sum += vec4(path.radiance, 1.0);
                 sampleIndex += 1u;
                 if (sampleIndex >= nSample + samplesPerPass) break;
-                path = startPath();
+                path = startPath(sampleIndex);
             }
         }
 

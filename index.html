@@ -165,6 +165,19 @@
             <label for="heuristicExponent" title="Higher values give more weight to the kind of path that is more likely to find the light.">Heuristic exponent</label>
             <input id="heuristicExponent" type="range" min="0.5" max="4" step="0.5" autocomplete="off" />
             <output id="heuristicExponentValue" for="heuristicExponent"></output>
+
+            <label for="sequence" title="Evenly distributed random numbers reduce the noise.">Random numbers</label>
+            <select id="sequence" autocomplete="off">
+                <option value="independent">Independent</option>
+                <option value="sobol">Sobol sequence</option>
+                <option value="sz">SZ sequence</option>
+            </select>
+
+            <label for="scrambling" title="Owen scrambling is more random, XOR is faster.">Scrambling</label>
+            <select id="scrambling" autocomplete="off">
+                <option value="owen">Owen</option>
+                <option value="xor">XOR</option>
+            </select>
         </div>
 
         <div id="toolbar">
@@ -176,6 +189,7 @@
     </div>
 
     <script src="webgl2-utils.js"></script>
+    <script src="webgl-random.js"></script>
     <script src="webgl-sampler.js"></script>
     <script src="webgl-light-tracer.js"></script>
     <script src="webgl-renderer.js"></script>

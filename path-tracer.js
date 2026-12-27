@@ -17,7 +17,9 @@ class PathTracer {
             maxBounces: PathTracer.MAX_BOUNCES,
             lightTracing: true,
             lightPathsPerPixel: PathTracer.LIGHT_PATHS_PER_PIXEL,
-            heuristicExponent: PathTracer.HEURISTIC_EXPONENT
+            heuristicExponent: PathTracer.HEURISTIC_EXPONENT,
+            sequence: PathTracer.SEQUENCE,
+            scrambling: PathTracer.SCRAMBLING
         };
 
         this.initResources();
@@ -35,8 +37,8 @@ class PathTracer {
         this.framebuffer = gl.createFramebuffer();
         this.inputTextureIndex = 0;
 
-        this.samplerProgram = new SamplerProgram(gl);
-        this.lightTracerProgram = new LightTracerProgram(gl);
+        this.programs = new Map();
+        this.selectPrograms(this.settings);
         this.rendererProgram = new RendererProgram(gl);
 
         this.nSample = 0; // Number of finished samples
@@ -48,6 +50,19 @@ class PathTracer {
         this.updateCamera();
         this.updateSettings();
         this.activeSettings = this.settings; // Used by the current pass, updated when starting over
+    }
+
+    /**
+     * Use the programs for the selected random numbers. They are compiled when they are needed for the first time.
+     */
+    selectPrograms({sequence, scrambling}) {
+        const key = sequence + " " + scrambling;
+        if (!this.programs.has(key)) {
+            const macros = RandomNumbers.macros({sequence, scrambling});
+            this.programs.set(key, [new SamplerProgram(this.gl, macros), new LightTracerProgram(this.gl, macros)]);
+        }
+
+        [this.samplerProgram, this.lightTracerProgram] = this.programs.get(key);
     }
 
     updateResolution(resolution) {
@@ -159,8 +174,9 @@ class PathTracer {
      */
     samplePart(maxPixels, maxSamples) {
         if (this.mustRestart) {
-            this.samplerProgram.setCamera(...this.cameraGeometry);
             this.activeSettings = this.settings;
+            this.selectPrograms(this.activeSettings);
+            this.samplerProgram.setCamera(...this.cameraGeometry);
             for (const program of [this.samplerProgram, this.lightTracerProgram]) {
                 program.uniforms.russianRoulette = this.activeSettings.russianRoulette;
                 program.uniforms.maxBounces = this.activeSettings.maxBounces;
@@ -245,7 +261,8 @@ class PathTracer {
 
         this.lightTracerProgram.useProgram();
         this.lightTracerProgram.uniforms.resolution = this.bufferResolution;
-        this.lightTracerProgram.uniforms.nSample = this.nSample;
+        const firstLightPath = this.nSample * this.lightPaths;
+        this.lightTracerProgram.uniforms.firstLightPath = [firstLightPath % 2 ** 32, Math.floor(firstLightPath / 2 ** 32)];
         this.lightTracerProgram.uniforms.lightPaths = this.lightPaths;
         this.lightTracerProgram.updateUniforms();
 
@@ -325,3 +342,11 @@ PathTracer.LIGHT_PATHS_PER_PIXEL = 0.25;
  * kind of path that is more likely to find the light.
  */
 PathTracer.HEURISTIC_EXPONENT = 1;
+
+/**
+ * Default values for the random numbers, see RandomNumbers for the available methods.
+ *
+ * These are tuning parameters. They only affect the noise and the render time, not the expected result.
+ */
+PathTracer.SEQUENCE = "sz";
+PathTracer.SCRAMBLING = "xor";

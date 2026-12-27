@@ -275,12 +275,15 @@ function main() {
 
         const russianRoulette = document.getElementById("russianRoulette");
         const lightTracing = document.getElementById("lightTracing");
+        const sequence = document.getElementById("sequence");
+        const scrambling = document.getElementById("scrambling");
 
         // Disable all controls that would have no effect.
         function updateState() {
             for (const name of ["lightPathsPerPixel", "heuristicExponent"]) {
                 document.getElementById(name).disabled = !lightTracing.checked;
             }
+            scrambling.disabled = sequence.value === "independent";
         }
 
         for (const checkbox of [russianRoulette, lightTracing]) {
@@ -290,6 +293,15 @@ function main() {
                 updateSetting(checkbox.id, checkbox.checked);
             });
         }
+
+        for (const select of [sequence, scrambling]) {
+            select.value = pathTracer.settings[select.id];
+            select.addEventListener("change", () => {
+                updateState();
+                updateSetting(select.id, select.value);
+            });
+        }
+
         updateState();
     }
 
