@@ -154,6 +154,17 @@
             <label for="maxBounces" title="The image gets too dark if this value is too low.">Maximum bounces</label>
             <input id="maxBounces" type="range" min="0" max="128" step="1" autocomplete="off" />
             <output id="maxBouncesValue" for="maxBounces"></output>
+
+            <label for="lightTracing" title="Also trace paths that start at the light source. This reduces the noise of caustics.">Light tracing</label>
+            <input id="lightTracing" type="checkbox" autocomplete="off" />
+
+            <label for="lightPathsPerPixel" title="Higher values reduce the noise of caustics, but leave less time for everything else.">Light paths per pixel</label>
+            <input id="lightPathsPerPixel" type="range" min="0" max="2" step="0.05" autocomplete="off" />
+            <output id="lightPathsPerPixelValue" for="lightPathsPerPixel"></output>
+
+            <label for="heuristicExponent" title="Higher values give more weight to the kind of path that is more likely to find the light.">Heuristic exponent</label>
+            <input id="heuristicExponent" type="range" min="0.5" max="4" step="0.5" autocomplete="off" />
+            <output id="heuristicExponentValue" for="heuristicExponent"></output>
         </div>
 
         <div id="toolbar">
@@ -166,6 +177,7 @@
 
     <script src="webgl2-utils.js"></script>
     <script src="webgl-sampler.js"></script>
+    <script src="webgl-light-tracer.js"></script>
     <script src="webgl-renderer.js"></script>
     <script src="path-tracer.js"></script>
     <script src="sample-scheduler.js"></script>

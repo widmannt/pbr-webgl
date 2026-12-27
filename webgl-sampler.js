@@ -8,10 +8,11 @@ class SamplerProgram extends WebGL2ProgramContainer {
 
         super(gl, program);
 
-        const cameraBlockBinding = 0;
-        const cameraBuffer = new glUtils.UniformBuffer(cameraBlockBinding, gl.DYNAMIC_DRAW);
-        gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, "CameraGeometry"), cameraBlockBinding);
+        const cameraBuffer = new glUtils.UniformBuffer(SamplerProgram.CAMERA_BLOCK_BINDING, gl.DYNAMIC_DRAW);
+        gl.uniformBlockBinding(
+            program, gl.getUniformBlockIndex(program, "CameraGeometry"), SamplerProgram.CAMERA_BLOCK_BINDING);
 
+        // The buffer remains bound, so this affects all programs that use the same block.
         this.setCamera = (location, focalLength, cameraX, cameraY, cameraZ) => {
             // Only std140 layout supported in uniform blocks
             cameraBuffer.update([
@@ -24,6 +25,8 @@ class SamplerProgram extends WebGL2ProgramContainer {
     }
 
 }
+
+SamplerProgram.CAMERA_BLOCK_BINDING = 0;
 
 SamplerProgram.vertShaderSource = `
     #version 300 es
@@ -40,9 +43,10 @@ SamplerProgram.vertShaderSource = `
     }
 `;
 
-SamplerProgram.fragShaderSource = `
-    #version 300 es
-
+/**
+ * The scene and everything that is required to trace paths, no matter where they start.
+ */
+SamplerProgram.commonSource = `
     precision highp float;
     precision highp int;
     precision highp sampler2D;
@@ -93,6 +97,7 @@ SamplerProgram.fragShaderSource = `
         vec4 medium; // Medium that contains the ray, same layout as the data of dielectrics
         uint bounce;
         bool includeEmission; // False if light sources were already sampled directly at the origin of the ray
+        float emissionWeight; // Weight of light sources that are hit by the path, see heuristicWeight()
     };
 
     struct Primitive {
@@ -119,11 +124,10 @@ SamplerProgram.fragShaderSource = `
         vec3 cameraZ;
     };
 
+    uniform vec2 resolution;
     uniform uint nSample; // Number of finished samples
-    uniform uint samplesPerPass;
-    uniform sampler2D pixelData; // rgb: sum of all samples, a: number of samples
-
-    out vec4 outputData;
+    uniform uint lightPaths; // Number of paths per sample that start at the light source, for the whole image
+    uniform float heuristicExponent; // 1: balance heuristic, 2: power heuristic
 
 
 
@@ -152,15 +156,16 @@ SamplerProgram.fragShaderSource = `
         return uintBitsToFloat(m) - 1.0;
     } // Source: https://stackoverflow.com/a/17479300
 
+    uvec2 rngSequence; // Identifies the path within the sample
     uint sampleIndex;
     uint rngIndex;
     uvec4 rngBlock;
 
-    // Every pixel and sample has its own sequence of random numbers, so no state has to be stored between samples. The
+    // Every path and sample has its own sequence of random numbers, so no state has to be stored between samples. The
     // hash function yields a block of four numbers at once, any amount of numbers can be requested.
     float nextRandom() {
         uint i = rngIndex & 3u;
-        if (i == 0u) rngBlock = pcg4d(uvec4(gl_FragCoord.xy, sampleIndex, rngIndex >> 2));
+        if (i == 0u) rngBlock = pcg4d(uvec4(rngSequence, sampleIndex, rngIndex >> 2));
         rngIndex += 1u;
         return toFloat(rngBlock[i] >> 9); // The upper bits are of higher quality.
     }
@@ -491,6 +496,21 @@ SamplerProgram.fragShaderSource = `
     }
 
     /**
+     * Choose a location on the surface of the light source, all of them are equally likely.
+     */
+    vec3 sampleLightSurface(out vec3 normal) {
+        float z = 1.0 - 2.0*nextRandom();
+        float phi = TWOPI*nextRandom();
+        normal = normalize(vec3(sqrt(max(0.0, 1.0 - z*z))*vec2(cos(phi), sin(phi)), z));
+        return light.data[0] + light.data[1][0]*normal;
+    }
+
+    float lightArea() {
+        float radius = light.data[1][0];
+        return 4.0*PI*radius*radius;
+    }
+
+    /**
      * The light that arrives directly from a light source in this direction, 0 if something else is in front of it.
      */
     vec3 directRadiance(vec3 location, vec3 direction) {
@@ -613,36 +633,52 @@ SamplerProgram.fragShaderSource = `
     }
 
     /**
-     * Start a new path at the camera for the current sample.
+     * The number of pixels per area of the surface, as seen from the camera.
      */
-    PathState startPath(vec2 resolution) {
-        rngIndex = 0u;
-
-        vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
-        vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
-        vec3 direction = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
-
-        // The camera is assumed to be outside of all objects.
-        return PathState(Ray(cameraLocation, direction, MAX_VALUE), vec3(0.0), vec3(1.0), VACUUM, 0u, true);
+    float pixelDensity(Interaction i) {
+        vec3 d = i.location - cameraLocation;
+        float depth = -dot(d, cameraZ);
+        float scale = 0.5*min(resolution.x, resolution.y)*focalLength;
+        return scale*scale*abs(dot(d, i.normal))/(depth*depth*depth);
     }
 
     /**
-     * Add the light from the interaction to the path and choose the next ray.
+     * Caustics are found by paths from both directions: from the camera if they hit the light source by chance, and from
+     * the light source if they are connected to the camera. This is the probability density of the second case relative
+     * to the first one.
+     *
+     * The ratio only depends on the first interaction as seen from the camera, because all other parts of the path are
+     * equally likely in both directions: Diffuse materials and the light source use the same cosine-weighted
+     * distribution, and dielectrics reflect with the same probability.
+     */
+    float lightPathDensityRatio(Interaction first) {
+        if (lightPaths == 0u) return 0.0; // Avoid 0/0 if the surface is seen from the side.
+        return float(lightPaths)/(lightArea()*pixelDensity(first));
+    }
+
+    /**
+     * The weight of a path if the same path can also be found in another way (multiple importance sampling). The weights
+     * of both ways add up to 1.
+     *
+     * The parameter is the probability density of the other way relative to the one that was used.
+     */
+    float heuristicWeight(float densityRatio) {
+        return 1.0/(1.0 + pow(densityRatio, heuristicExponent));
+    }
+
+    /**
+     * Reduce the weight of the path by the absorption between the origin of the ray and the interaction.
+     */
+    void absorb(inout PathState path, Interaction i) {
+        path.beta *= exp(-path.medium.rgb*distance(path.ray.origin, i.location)); // Beer-Lambert law
+    }
+
+    /**
+     * Choose the next ray of the path.
      *
      * Returns false if the path is finished.
      */
-    bool continuePath(inout PathState path, Interaction i) {
-        if (path.ray.t >= MAX_VALUE) return false;
-
-        path.beta *= exp(-path.medium.rgb*distance(path.ray.origin, i.location)); // Beer-Lambert law
-
-        if (i.material.type == M_EMISSIVE && path.includeEmission) {
-            path.radiance += path.beta*i.material.data.rgb;
-        }
-        path.radiance += path.beta*sampleDirectIllumination(i);
-
-        path.includeEmission = isDelta(i); // Direct illumination is always 0 in this case.
-
+    bool scatter(inout PathState path, Interaction i) {
         path.ray = sampleBSDF(i, path.beta, path.medium);
 
         // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
@@ -664,25 +700,72 @@ SamplerProgram.fragShaderSource = `
         path.bounce += 1u;
         return path.bounce <= maxBounces && path.beta != vec3(0.0);
     }
+`;
+
+SamplerProgram.fragShaderSource = `
+    #version 300 es
+
+    ${SamplerProgram.commonSource}
+
+    uniform uint samplesPerPass;
+    uniform sampler2D pixelData; // rgb: sum of all samples, a: number of samples
+
+    out vec4 outputData;
+
+    /**
+     * Start a new path at the camera for the current sample.
+     */
+    PathState startPath() {
+        rngSequence = uvec2(gl_FragCoord.xy);
+        rngIndex = 0u;
+
+        vec2 pxLocation = vec2(nextRandom(), nextRandom()) - vec2(0.5);
+        vec2 px = (2.0*(gl_FragCoord.xy + pxLocation) - resolution)/min(resolution.x, resolution.y);
+        vec3 direction = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
+
+        // The camera is assumed to be outside of all objects.
+        return PathState(Ray(cameraLocation, direction, MAX_VALUE), vec3(0.0), vec3(1.0), VACUUM, 0u, true, 1.0);
+    }
+
+    /**
+     * Add the light from the interaction to the path and choose the next ray.
+     *
+     * Returns false if the path is finished.
+     */
+    bool continuePath(inout PathState path, Interaction i) {
+        if (path.ray.t >= MAX_VALUE) return false;
+
+        absorb(path, i);
+
+        if (i.material.type == M_EMISSIVE && path.includeEmission) {
+            path.radiance += path.emissionWeight*path.beta*i.material.data.rgb;
+        }
+        path.radiance += path.beta*sampleDirectIllumination(i);
+
+        path.includeEmission = isDelta(i); // Direct illumination is always 0 in this case.
+        // Paths from the light source can't be connected to the camera at a dielectric.
+        if (path.bounce == 0u && !isDelta(i)) path.emissionWeight = heuristicWeight(lightPathDensityRatio(i));
+
+        return scatter(path, i);
+    }
 
 
 
     void main() {
-        vec2 resolution = vec2(textureSize(pixelData, 0));
         // The texture still contains the previous image when the first sample is rendered.
         vec4 sum = nSample > 0u ? texelFetch(pixelData, ivec2(gl_FragCoord.xy), 0) : vec4(0.0);
 
         // The GPU processes pixels in groups that have to wait for the slowest one. With multiple samples, a pixel starts
         // the next path as soon as the previous one is finished, so the total amount of work is more balanced.
         sampleIndex = nSample;
-        PathState path = startPath(resolution);
+        PathState path = startPath();
         while (true) {
             Interaction i = traceRay(path.ray);
             if (!continuePath(path, i)) {
                 sum += vec4(path.radiance, 1.0);
                 sampleIndex += 1u;
                 if (sampleIndex >= nSample + samplesPerPass) break;
-                path = startPath(resolution);
+                path = startPath();
             }
         }
 

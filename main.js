@@ -159,7 +159,7 @@ function main() {
     }
 
     function enableExtensions(gl) {
-        WebGL2Utils.from(gl).requireExtensions("EXT_color_buffer_float");
+        WebGL2Utils.from(gl).requireExtensions("EXT_color_buffer_float", "EXT_float_blend");
     }
 
     /**
@@ -255,7 +255,9 @@ function main() {
         }
 
         const formats = {
-            maxBounces: value => formatNumber(value, 0)
+            maxBounces: value => formatNumber(value, 0),
+            lightPathsPerPixel: value => formatNumber(value, 2),
+            heuristicExponent: value => formatNumber(value, 1) + ({1: " (balance)", 2: " (power)"}[value] || "")
         };
 
         for (const [name, format] of Object.entries(formats)) {
@@ -272,10 +274,23 @@ function main() {
         }
 
         const russianRoulette = document.getElementById("russianRoulette");
-        russianRoulette.checked = pathTracer.settings.russianRoulette;
-        russianRoulette.addEventListener("change", () => {
-            updateSetting("russianRoulette", russianRoulette.checked);
-        });
+        const lightTracing = document.getElementById("lightTracing");
+
+        // Disable all controls that would have no effect.
+        function updateState() {
+            for (const name of ["lightPathsPerPixel", "heuristicExponent"]) {
+                document.getElementById(name).disabled = !lightTracing.checked;
+            }
+        }
+
+        for (const checkbox of [russianRoulette, lightTracing]) {
+            checkbox.checked = pathTracer.settings[checkbox.id];
+            checkbox.addEventListener("change", () => {
+                updateState();
+                updateSetting(checkbox.id, checkbox.checked);
+            });
+        }
+        updateState();
     }
 
     const toolbar = document.getElementById("toolbar");

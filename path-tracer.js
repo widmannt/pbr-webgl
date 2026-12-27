@@ -14,7 +14,10 @@ class PathTracer {
 
         this.settings = {
             russianRoulette: true,
-            maxBounces: PathTracer.MAX_BOUNCES
+            maxBounces: PathTracer.MAX_BOUNCES,
+            lightTracing: true,
+            lightPathsPerPixel: PathTracer.LIGHT_PATHS_PER_PIXEL,
+            heuristicExponent: PathTracer.HEURISTIC_EXPONENT
         };
 
         this.initResources();
@@ -33,11 +36,13 @@ class PathTracer {
         this.inputTextureIndex = 0;
 
         this.samplerProgram = new SamplerProgram(gl);
+        this.lightTracerProgram = new LightTracerProgram(gl);
         this.rendererProgram = new RendererProgram(gl);
 
         this.nSample = 0; // Number of finished samples
         this.samplesPerPass = 1;
         this.nextRow = 0; // Progress of the current pass
+        this.nextLightPath = 0; // Continues when all rows are done
         this.image = null; // Replaced by a new object for every finished pass
 
         this.updateCamera();
@@ -67,6 +72,7 @@ class PathTracer {
 
             this.nSample = 0;
             this.nextRow = 0;
+            this.nextLightPath = 0;
             this.image = null;
 
             return true;
@@ -139,13 +145,14 @@ class PathTracer {
     }
 
     /**
-     * Render the next rows of the current pass. When all rows are done, the result is available as this.image.
+     * Render the next part of the current pass: first the rows of the image, then the paths from the light source. When
+     * everything is done, the result is available as this.image.
      *
      * A pass adds one or more samples to every pixel. Multiple samples are more efficient, but it takes longer until the
      * result is available. Therefore, their number is limited to a fraction of the samples that are already finished.
      *
      * @param {number} maxPixels The approximate number of pixels to render, multiplied by the number of samples. This will
-     *     be at least one row.
+     *     be at least one row. Paths from the light source are counted like pixels.
      * @param {number} maxSamples The maximum number of samples to add to every pixel, at least 1.
      *
      * @return {number} The actual number of pixels, multiplied by the number of samples.
@@ -154,11 +161,15 @@ class PathTracer {
         if (this.mustRestart) {
             this.samplerProgram.setCamera(...this.cameraGeometry);
             this.activeSettings = this.settings;
-            this.samplerProgram.uniforms.russianRoulette = this.activeSettings.russianRoulette;
-            this.samplerProgram.uniforms.maxBounces = this.activeSettings.maxBounces;
+            for (const program of [this.samplerProgram, this.lightTracerProgram]) {
+                program.uniforms.russianRoulette = this.activeSettings.russianRoulette;
+                program.uniforms.maxBounces = this.activeSettings.maxBounces;
+                program.uniforms.heuristicExponent = this.activeSettings.heuristicExponent;
+            }
             this.inputChanged = false;
             this.nSample = 0;
             this.nextRow = 0;
+            this.nextLightPath = 0;
         }
 
         if (this.nextRow === 0) {
@@ -167,18 +178,52 @@ class PathTracer {
             this.samplesPerPass = Math.min(PathTracer.clamp(samples, 1, 32), maxSamples);
         }
 
+        this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, this.framebuffer);
+        this.gl.framebufferTexture2D(this.gl.DRAW_FRAMEBUFFER, this.gl.COLOR_ATTACHMENT0, this.gl.TEXTURE_2D,
+            this.pixelDataTextures[1 - this.inputTextureIndex], 0);
+        this.gl.viewport(0, 0, ...this.bufferResolution);
+
+        const pixels = this.nextRow < this.bufferResolution[1]
+            ? this.sampleRows(maxPixels) : this.sampleLightPaths(maxPixels);
+
+        if (this.nextRow === this.bufferResolution[1] && this.nextLightPath === this.samplesPerPass * this.lightPaths) {
+            this.nextRow = 0;
+            this.nextLightPath = 0;
+            this.nSample += this.samplesPerPass;
+            this.inputTextureIndex = 1 - this.inputTextureIndex;
+            this.image = {samples: this.nSample, startTime: this.startTime};
+        }
+
+        return pixels;
+    }
+
+    /**
+     * The number of paths per sample that start at the light source.
+     */
+    get lightPaths() {
+        if (!this.activeSettings.lightTracing) return 0;
+
+        const [width, height] = this.bufferResolution;
+        return Math.round(this.activeSettings.lightPathsPerPixel * width * height);
+    }
+
+    /**
+     * The amount of work for a single sample, in the same unit as the result of samplePart().
+     */
+    get pixelsPerSample() {
+        const [width, height] = this.bufferResolution;
+        return width * height + this.lightPaths;
+    }
+
+    sampleRows(maxPixels) {
         const [width, height] = this.bufferResolution;
         const rows = Math.min(height - this.nextRow, Math.max(1, Math.floor(maxPixels / (width * this.samplesPerPass))));
-        const outputTexture = this.pixelDataTextures[1 - this.inputTextureIndex];
-
-        this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, this.framebuffer);
-        this.gl.framebufferTexture2D(
-            this.gl.DRAW_FRAMEBUFFER, this.gl.COLOR_ATTACHMENT0, this.gl.TEXTURE_2D, outputTexture, 0);
-        this.gl.viewport(0, 0, width, height);
 
         this.samplerProgram.useProgram();
         this.samplerProgram.uniforms.pixelData = this.inputTextureIndex;
+        this.samplerProgram.uniforms.resolution = this.bufferResolution;
         this.samplerProgram.uniforms.nSample = this.nSample;
+        this.samplerProgram.uniforms.lightPaths = this.lightPaths;
         this.samplerProgram.uniforms.samplesPerPass = this.samplesPerPass;
         this.samplerProgram.updateUniforms();
 
@@ -188,14 +233,29 @@ class PathTracer {
         this.gl.disable(this.gl.SCISSOR_TEST);
 
         this.nextRow += rows;
-        if (this.nextRow === height) {
-            this.nextRow = 0;
-            this.nSample += this.samplesPerPass;
-            this.inputTextureIndex = 1 - this.inputTextureIndex;
-            this.image = {samples: this.nSample, startTime: this.startTime};
-        }
-
         return rows * width * this.samplesPerPass;
+    }
+
+    /**
+     * Add paths from the light source to the rows that were rendered by this pass.
+     */
+    sampleLightPaths(maxPaths) {
+        const remainingPaths = this.samplesPerPass * this.lightPaths - this.nextLightPath;
+        const paths = Math.min(remainingPaths, Math.max(1, Math.floor(maxPaths)));
+
+        this.lightTracerProgram.useProgram();
+        this.lightTracerProgram.uniforms.resolution = this.bufferResolution;
+        this.lightTracerProgram.uniforms.nSample = this.nSample;
+        this.lightTracerProgram.uniforms.lightPaths = this.lightPaths;
+        this.lightTracerProgram.updateUniforms();
+
+        this.gl.enable(this.gl.BLEND);
+        this.gl.blendFunc(this.gl.ONE, this.gl.ONE);
+        this.gl.drawArrays(this.gl.POINTS, this.nextLightPath, paths);
+        this.gl.disable(this.gl.BLEND);
+
+        this.nextLightPath += paths;
+        return paths;
     }
 
     /**
@@ -247,3 +307,21 @@ PathTracer.RELATIVE_UPDATE_INTERVAL = 0.1;
  * not. The value is not critical, but if it is too low, the image gets too dark.
  */
 PathTracer.MAX_BOUNCES = 64;
+
+/**
+ * Default value for the number of paths per sample that start at the light source, relative to the number of pixels.
+ * These paths are not used if it is 0.
+ *
+ * This is a tuning parameter. It only affects the noise, not the expected result: Higher values reduce the noise of
+ * caustics, but leave less time for everything else. The best value depends on the scene, but it is not critical.
+ */
+PathTracer.LIGHT_PATHS_PER_PIXEL = 0.25;
+
+/**
+ * Default value for the exponent of the heuristic that combines paths from the camera with paths from the light source
+ * (multiple importance sampling): 1 is the balance heuristic, 2 is the power heuristic. Has to be greater than 0.
+ *
+ * This is a tuning parameter. It only affects the noise, not the expected result: Higher values give more weight to the
+ * kind of path that is more likely to find the light.
+ */
+PathTracer.HEURISTIC_EXPONENT = 1;

@@ -129,8 +129,7 @@ class SampleScheduler {
      * @param {number} pixels The number of pixels that were submitted since the last fence.
      */
     addFence(pixels) {
-        const [width, height] = this.pathTracer.bufferResolution;
-        const samples = pixels / (width * height);
+        const samples = pixels / this.pathTracer.pixelsPerSample;
 
         const sync = this.gl.fenceSync(this.gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
         this.gl.flush(); // Otherwise, the fence might never be signaled.
