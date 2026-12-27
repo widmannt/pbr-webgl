@@ -5,7 +5,7 @@
  * Commands can't be interrupted, so the image has to wait for everything that is already in the queue. A long queue
  * delays the image, but a short one runs empty if the timer or the browser is late.
  *
- * Finished work is only noticed with a delay, because fences are checked by a timer (every 4 ms at most) and some
+ * Finished work is only noticed with a delay, because fences are only checked by a timer (see timerDelay) and some
  * browsers report them late (after about 8 ms in Firefox, even if there was nothing to do). This is measured in the
  * beginning, otherwise it would be mistaken for a slow GPU. The amount of work that is not known to be finished has to
  * be sufficient for this delay and the intended queue:
@@ -30,6 +30,9 @@ class SampleScheduler {
         this.pathTracer = pathTracer;
         this.targetSamples = targetSamples;
 
+        this.runInBackground = false; // Continue while the page is hidden
+
+        this.timerDelay = 4; // Time in ms between two checks for finished work
         this.queueTime = 8; // Intended GPU time for the work in the queue in ms
         this.batchTime = 2; // Intended GPU time for a single batch in ms
         this.maxDrawCalls = 64; // Per refill, limits the CPU time for very small resolutions
@@ -39,7 +42,7 @@ class SampleScheduler {
         this.finishedSamples = 0; // Total amount of work done, includes fractions of samples
 
         this.running = false;
-        this.timeoutId = null;
+        this.timer = new WorkerTimer(() => this.pump(), this.timerDelay);
         this.reset();
 
         document.addEventListener("visibilitychange", () => {
@@ -69,24 +72,22 @@ class SampleScheduler {
     stop() {
         this.running = false;
         this.interrupted = true;
-        clearTimeout(this.timeoutId);
-        this.timeoutId = null;
+        this.timer.cancel();
     }
 
     /**
      * Continue if there is new work to do. This has to be called after the camera or the resolution was changed.
      */
     wake() {
-        if (this.timeoutId === null) this.pump();
+        if (!this.timer.isActive) this.pump();
     }
 
     /**
      * Remove finished batches from the queue and fill it up. This is repeated until there is nothing left to do.
      */
     pump() {
-        clearTimeout(this.timeoutId);
-        this.timeoutId = null;
-        if (!this.running || document.hidden || this.gl.isContextLost()) return;
+        this.timer.cancel();
+        if (!this.running || (document.hidden && !this.runInBackground) || this.gl.isContextLost()) return;
 
         this.collect();
         if (this.hasWork()) {
@@ -98,7 +99,7 @@ class SampleScheduler {
             }
         }
 
-        if (this.inFlight.length > 0) this.timeoutId = setTimeout(() => this.pump(), 0);
+        if (this.inFlight.length > 0) this.timer.start();
     }
 
     hasWork() {

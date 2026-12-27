@@ -178,6 +178,9 @@
                 <option value="owen">Owen</option>
                 <option value="xor">XOR</option>
             </select>
+
+            <label for="runInBackground" title="Keep rendering while this page is not visible. This needs as much power as usual.">Continue in background</label>
+            <input id="runInBackground" type="checkbox" autocomplete="off" />
         </div>
 
         <div id="toolbar">
@@ -194,6 +197,7 @@
     <script src="webgl-light-tracer.js"></script>
     <script src="webgl-renderer.js"></script>
     <script src="path-tracer.js"></script>
+    <script src="worker-timer.js"></script>
     <script src="sample-scheduler.js"></script>
     <script src="mouse-drag-helper.js"></script>
     <script src="main.js"></script>

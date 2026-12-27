@@ -127,6 +127,12 @@ function main() {
 
         initMouseListener(canvas, pathTracer, () => scheduler.wake());
         initSettings(pathTracer, () => scheduler.wake());
+
+        const runInBackground = document.getElementById("runInBackground");
+        runInBackground.checked = scheduler.runInBackground;
+        runInBackground.addEventListener("change", () => {
+            scheduler.runInBackground = runInBackground.checked;
+        });
     }
 
 
