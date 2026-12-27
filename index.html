@@ -155,6 +155,9 @@
             <input id="maxBounces" type="range" min="0" max="128" step="1" autocomplete="off" />
             <output id="maxBouncesValue" for="maxBounces"></output>
 
+            <label for="nextEventEstimation" title="Sample the light source directly at every interaction. Otherwise, it is only found by chance, which is much noisier.">Next event estimation</label>
+            <input id="nextEventEstimation" type="checkbox" autocomplete="off" />
+
             <label for="lightTracing" title="Also trace paths that start at the light source. This reduces the noise of caustics.">Light tracing</label>
             <input id="lightTracing" type="checkbox" autocomplete="off" />
 

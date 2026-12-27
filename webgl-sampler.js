@@ -115,6 +115,7 @@ SamplerProgram.commonSource = `
 
     uniform bool russianRoulette; // If disabled, paths are only terminated by the maximum number of bounces.
     uniform uint maxBounces;
+    uniform bool nextEventEstimation; // If disabled, light sources are only found by chance.
 
     uniform CameraGeometry {
         vec3 cameraLocation;
@@ -665,7 +666,7 @@ SamplerProgram.commonSource = `
         }
 
         path.bounce += 1u;
-        return path.bounce <= maxBounces && path.beta != vec3(0.0);
+        return path.beta != vec3(0.0);
     }
 `;
 
@@ -708,13 +709,15 @@ SamplerProgram.fragShaderSource = `
         if (i.material.type == M_EMISSIVE && path.includeEmission) {
             path.radiance += path.emissionWeight*path.beta*i.material.data.rgb;
         }
-        path.radiance += path.beta*sampleDirectIllumination(i, random.xy);
+        if (path.bounce > maxBounces) return false; // The last ray only has to find light sources.
 
-        path.includeEmission = isDelta(i); // Direct illumination is always 0 in this case.
+        if (nextEventEstimation) path.radiance += path.beta*sampleDirectIllumination(i, random.xy);
+
+        path.includeEmission = !nextEventEstimation || isDelta(i); // Direct illumination is always 0 for dielectrics.
         // Paths from the light source can't be connected to the camera at a dielectric.
         if (path.bounce == 0u && !isDelta(i)) path.emissionWeight = heuristicWeight(lightPathDensityRatio(i));
 
-        return scatter(path, i, random.zw);
+        return scatter(path, i, random.zw) && (path.bounce <= maxBounces || path.includeEmission);
     }
 
 

@@ -15,6 +15,7 @@ class PathTracer {
         this.settings = {
             russianRoulette: true,
             maxBounces: PathTracer.MAX_BOUNCES,
+            nextEventEstimation: true,
             lightTracing: true,
             lightPathsPerPixel: PathTracer.LIGHT_PATHS_PER_PIXEL,
             heuristicExponent: PathTracer.HEURISTIC_EXPONENT,
@@ -180,6 +181,7 @@ class PathTracer {
             for (const program of [this.samplerProgram, this.lightTracerProgram]) {
                 program.uniforms.russianRoulette = this.activeSettings.russianRoulette;
                 program.uniforms.maxBounces = this.activeSettings.maxBounces;
+                program.uniforms.nextEventEstimation = this.activeSettings.nextEventEstimation;
                 program.uniforms.heuristicExponent = this.activeSettings.heuristicExponent;
             }
             this.inputChanged = false;

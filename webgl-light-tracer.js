@@ -2,8 +2,8 @@
  * Traces paths that start at the light source and connects them directly to the camera. Every path is a point that is
  * added to the pixel where it is visible.
  *
- * This is only done for light that was reflected or refracted by a dielectric first (caustics), because everything else
- * is sampled more efficiently by the paths that start at the camera.
+ * With next event estimation, this is only done for light that was reflected or refracted by a dielectric first
+ * (caustics), because everything else is sampled more efficiently by the paths that start at the camera.
  */
 class LightTracerProgram extends WebGL2ProgramContainer {
 
@@ -85,11 +85,10 @@ LightTracerProgram.vertShaderSource = `
         float sumImportance = 0.0;
 
         PathState path = startLightPath();
-        // The connection to the camera is an additional ray, so the longest paths are the same as from the camera.
-        while (path.bounce < maxBounces) {
+        while (path.bounce <= maxBounces) {
             Interaction i = traceRay(path.ray);
             if (path.ray.t >= MAX_VALUE) break;
-            if (path.bounce == 0u && !isDelta(i)) break; // Already sampled by the paths from the camera.
+            if (nextEventEstimation && path.bounce == 0u && !isDelta(i)) break; // Already sampled from the camera.
 
             absorb(path, i);
             vec4 random = randomForInteraction(path.bounce);

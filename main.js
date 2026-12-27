@@ -280,6 +280,7 @@ function main() {
         }
 
         const russianRoulette = document.getElementById("russianRoulette");
+        const nextEventEstimation = document.getElementById("nextEventEstimation");
         const lightTracing = document.getElementById("lightTracing");
         const sequence = document.getElementById("sequence");
         const scrambling = document.getElementById("scrambling");
@@ -292,7 +293,7 @@ function main() {
             scrambling.disabled = sequence.value === "independent";
         }
 
-        for (const checkbox of [russianRoulette, lightTracing]) {
+        for (const checkbox of [russianRoulette, nextEventEstimation, lightTracing]) {
             checkbox.checked = pathTracer.settings[checkbox.id];
             checkbox.addEventListener("change", () => {
                 updateState();
