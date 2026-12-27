@@ -165,6 +165,13 @@
             <input id="lightPathsPerPixel" type="range" min="0" max="2" step="0.05" autocomplete="off" />
             <output id="lightPathsPerPixelValue" for="lightPathsPerPixel"></output>
 
+            <label for="pathConnections" title="Connect paths from the camera with paths from the light source. This reduces the noise if the light source is hard to reach directly, but takes more time.">Path connections</label>
+            <input id="pathConnections" type="checkbox" autocomplete="off" />
+
+            <label for="lightVertexCacheSize" title="The number of interactions of paths from the light source that all pixels choose from. If there are too few, the brightness of the whole image fluctuates. If there are too many, there is less time for everything else.">Light vertex cache size</label>
+            <input id="lightVertexCacheSize" type="range" min="8" max="18" step="1" autocomplete="off" />
+            <output id="lightVertexCacheSizeValue" for="lightVertexCacheSize"></output>
+
             <label for="heuristicExponent" title="Higher values give more weight to the kind of path that is more likely to find the light.">Heuristic exponent</label>
             <input id="heuristicExponent" type="range" min="0.5" max="4" step="0.5" autocomplete="off" />
             <output id="heuristicExponentValue" for="heuristicExponent"></output>
@@ -198,6 +205,7 @@
     <script src="webgl-random.js"></script>
     <script src="webgl-sampler.js"></script>
     <script src="webgl-light-tracer.js"></script>
+    <script src="webgl-light-vertices.js"></script>
     <script src="webgl-renderer.js"></script>
     <script src="path-tracer.js"></script>
     <script src="worker-timer.js"></script>

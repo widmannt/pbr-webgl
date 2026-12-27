@@ -57,6 +57,10 @@ SamplerProgram.commonSource = `
     const float INF = intBitsToFloat(0x7f800000);
     const float NAN = intBitsToFloat(0x7fc00000);
 
+    // Connect paths from the camera with paths from the light source. This is a constant, because otherwise it would slow
+    // down the program even if it is disabled.
+    const bool pathConnections = PATH_CONNECTIONS == 1;
+
     // Upper limit for the survival probability in Russian roulette. This ensures that paths are terminated even if all
     // materials are perfectly reflective. It doesn't affect the expected result, only noise and render time.
     const float MAX_SURVIVAL_PROBABILITY = 0.95;
@@ -97,7 +101,10 @@ SamplerProgram.commonSource = `
         vec4 medium; // Medium that contains the ray, same layout as the data of dielectrics
         uint bounce;
         bool includeEmission; // False if light sources were already sampled directly at the origin of the ray
-        float emissionWeight; // Weight of light sources that are hit by the path, see heuristicWeight()
+        float directionPdf; // Probability density of the direction of the ray, 0 if it was not chosen by a diffuse material
+        float otherDensities; // Sum for all other ways to find the same path that are known so far, see heuristicWeight()
+        float lightTracingDensity; // The same for light tracing, which is not used for all paths. Only known for paths from
+                                   // the camera.
     };
 
     struct Primitive {
@@ -257,6 +264,12 @@ SamplerProgram.commonSource = `
 
         vec3 direction = vec3(sqrt(sin2Theta)*vec2(cos(phi), sin(phi)), cosTheta);
         return normalize(transformLocal(direction, f/sqrt(d2)));
+    }
+
+    float sampleSpherePdf(vec3 center, float radius, vec3 location) {
+        vec3 f = center - location;
+        float sin2ThetaMax = radius*radius/dot(f, f);
+        return (1.0 + sqrt(max(0.0, 1.0 - sin2ThetaMax)))/(TWOPI*sin2ThetaMax);
     }
 
     void intersectCylinder(vec3 pa, vec3 pb, float radius, Material m, inout Ray r, inout Interaction i) {
@@ -464,6 +477,13 @@ SamplerProgram.commonSource = `
     }
 
     /**
+     * The probability density of sampleLights() for all directions that hit a light source.
+     */
+    float sampleLightsPdf(vec3 location) {
+        return sampleSpherePdf(light.data[0], light.data[1][0], location);
+    }
+
+    /**
      * Choose a location on the surface of the light source, all of them are equally likely.
      */
     vec3 sampleLightSurface(vec2 random, out vec3 normal) {
@@ -505,6 +525,19 @@ SamplerProgram.commonSource = `
     /*float conductorReflectance() {
         //TODO
     }*/
+
+    /**
+     * True if there is nothing between the two locations. The normals are on the side of the other location.
+     */
+    bool isVisible(vec3 from, vec3 fromNormal, vec3 to, vec3 toNormal) {
+        offsetLocation(from, fromNormal);
+        offsetLocation(to, toNormal);
+        vec3 d = to - from;
+        float t = length(d);
+        Ray ray = Ray(from, d/t, t);
+        traceRay(ray);
+        return ray.t == t;
+    }
 
     bool isDelta(Interaction i) {
         return i.material.type == M_DIELECTRIC;
@@ -586,7 +619,55 @@ SamplerProgram.commonSource = `
         return bsdf;
     }
 
-    vec3 sampleDirectIllumination(Interaction i, vec2 random) {
+    /**
+     * The probability density of the directions that are chosen by sampleBSDF(), 0 for discrete directions.
+     */
+    float sampleBSDFPdf(Interaction i, vec3 incoming) {
+        return i.material.type == M_DIFFUSE ? abs(dot(incoming, i.normal))/PI : 0.0;
+    }
+
+    /**
+     * The weight of a path if the same path can also be found in other ways (multiple importance sampling). The weights
+     * of all ways add up to 1.
+     *
+     * A path from the camera to the light source can be found by chance or by connecting two parts of it, one from the
+     * camera and one from the light source. Every connection between diffuse surfaces is a different way: The first one
+     * is light tracing, the last one is next event estimation. All probability densities are relative to finding the path
+     * by chance. The ratio only depends on the connection itself, because everything else is equally likely in both
+     * directions: Diffuse materials and the light source use the same cosine-weighted distribution, and dielectrics
+     * reflect with the same probability.
+     *
+     * densityRatio: the relative density of the way that was used
+     * otherDensities: the sum of all others, each of them transformed by heuristicDensity()
+     */
+    float heuristicWeight(float densityRatio, float otherDensities) {
+        return 1.0/(1.0 + otherDensities/pow(densityRatio, heuristicExponent));
+    }
+
+    float heuristicDensity(float densityRatio) {
+        return pow(densityRatio, heuristicExponent);
+    }
+
+    /**
+     * The density for the connection to a light source, relative to hitting it by chance.
+     */
+    float directDensityRatio(float lightPdf, float bsdfPdf) {
+        return lightPdf/bsdfPdf;
+    }
+
+    /**
+     * The density for the connection of two interactions, relative to finding the second one by chance.
+     *
+     * squaredDistance: between both interactions
+     * directionPdf: density of the direction that leads from one interaction to the other one
+     * cosTheta: between this direction and the normal of the other interaction
+     * ior: refractive index of the medium between them, because refraction changes the density of the directions
+     */
+    float connectionDensityRatio(float squaredDistance, float directionPdf, float cosTheta, float ior) {
+        return ior*ior*squaredDistance/(lightArea()*directionPdf*cosTheta);
+    }
+
+    vec3 sampleDirectIllumination(Interaction i, vec2 random, float otherDensities) {
         vec3 oNormal = orientedNormal(i);
         offsetLocation(i.location, oNormal);
 
@@ -597,7 +678,10 @@ SamplerProgram.commonSource = `
         float cosTheta = dot(incoming, oNormal);
         if (bsdf == vec3(0.0) || cosTheta <= 0.0) return vec3(0.0);
 
-        return cosTheta*bsdf*directRadiance(i.location, incoming)/pdf;
+        // Without connections, no other way is used for these paths.
+        float weight = pathConnections
+            ? heuristicWeight(directDensityRatio(pdf, sampleBSDFPdf(i, incoming)), otherDensities) : 1.0;
+        return weight*cosTheta*bsdf*directRadiance(i.location, incoming)/pdf;
     }
 
     /**
@@ -611,27 +695,56 @@ SamplerProgram.commonSource = `
     }
 
     /**
-     * Caustics are found by paths from both directions: from the camera if they hit the light source by chance, and from
-     * the light source if they are connected to the camera. This is the probability density of the second case relative
-     * to the first one.
-     *
-     * The ratio only depends on the first interaction as seen from the camera, because all other parts of the path are
-     * equally likely in both directions: Diffuse materials and the light source use the same cosine-weighted
-     * distribution, and dielectrics reflect with the same probability.
+     * The density for the connection of the first interaction to the camera, relative to finding the path by chance.
      */
-    float lightPathDensityRatio(Interaction first) {
+    float lightTracingDensityRatio(Interaction first) {
         if (lightPaths == 0u) return 0.0; // Avoid 0/0 if the surface is seen from the side.
         return float(lightPaths)/(lightArea()*pixelDensity(first));
     }
 
     /**
-     * The weight of a path if the same path can also be found in another way (multiple importance sampling). The weights
-     * of both ways add up to 1.
-     *
-     * The parameter is the probability density of the other way relative to the one that was used.
+     * Consider that the last two interactions of the path can also be connected.
      */
-    float heuristicWeight(float densityRatio) {
-        return 1.0/(1.0 + pow(densityRatio, heuristicExponent));
+    void addConnectionDensity(inout PathState path, Interaction i) {
+        if (!pathConnections || path.directionPdf == 0.0 || isDelta(i)) return;
+
+        vec3 d = i.location - path.ray.origin;
+        float cosTheta = abs(dot(path.ray.direction, i.normal));
+        path.otherDensities += heuristicDensity(
+            connectionDensityRatio(dot(d, d), path.directionPdf, cosTheta, path.medium[3]));
+    }
+
+    /**
+     * True if light tracing is used for paths that start with this interaction, as seen from the light source. Next event
+     * estimation is more efficient if it is possible, so only caustics remain in this case.
+     */
+    bool isLightTracingUseful(Interaction first) {
+        return !nextEventEstimation || isDelta(first);
+    }
+
+    /**
+     * Update the densities of a path that started at the light source.
+     */
+    void addLightPathDensity(inout PathState path, Interaction i) {
+        if (path.bounce > 0u) {
+            addConnectionDensity(path, i);
+        } else if (nextEventEstimation && !isDelta(i)) {
+            path.otherDensities = heuristicDensity(
+                directDensityRatio(sampleLightsPdf(i.location), sampleBSDFPdf(i, -path.ray.direction)));
+        } else {
+            path.otherDensities = 1.0; // Hitting the light source by chance
+        }
+    }
+
+    PathState startLightPath() {
+        vec4 random = randomBlock(0u);
+        vec3 normal;
+        vec3 location = sampleLightSurface(random.xy, normal);
+        offsetLocation(location, normal);
+
+        // The light source is assumed to be outside of all objects.
+        Ray ray = Ray(location, sampleHemisphereCosine(normal, random.zw), MAX_VALUE);
+        return PathState(ray, vec3(0.0), vec3(1.0), VACUUM, 0u, false, 0.0, 0.0, 0.0);
     }
 
     /**
@@ -648,6 +761,7 @@ SamplerProgram.commonSource = `
      */
     bool scatter(inout PathState path, Interaction i, vec2 random) {
         path.ray = sampleBSDF(i, random, path.beta, path.medium);
+        path.directionPdf = sampleBSDFPdf(i, path.ray.direction);
 
         // This is always a bug. Without this check it might go unnoticed, because an invalid ray doesn't hit anything.
         if (!isFinite(path.ray.origin) || !isFinite(path.ray.direction) || !isFinite(path.beta)) {
@@ -679,6 +793,11 @@ SamplerProgram.fragShaderSource = `
     uniform uint samplesPerPass;
     uniform sampler2D pixelData; // rgb: sum of all samples, a: number of samples
 
+    // Interactions of paths from the light source, see LightVertexProgram
+    uniform sampler2D lightVertexLocations;
+    uniform sampler2D lightVertexRadiances;
+    uniform sampler2D lightVertexNormals;
+
     out vec4 outputData;
 
     /**
@@ -692,7 +811,41 @@ SamplerProgram.fragShaderSource = `
         vec3 direction = normalize(px.x*cameraX + px.y*cameraY - focalLength*cameraZ);
 
         // The camera is assumed to be outside of all objects.
-        return PathState(Ray(cameraLocation, direction, MAX_VALUE), vec3(0.0), vec3(1.0), VACUUM, 0u, true, 1.0);
+        return PathState(Ray(cameraLocation, direction, MAX_VALUE), vec3(0.0), vec3(1.0), VACUUM, 0u, true, 0.0, 0.0, 0.0);
+    }
+
+    /**
+     * Connect the interaction to a random one of a path from the light source.
+     */
+    vec3 connectToLightPath(PathState path, Interaction i, float random) {
+        ivec2 size = textureSize(lightVertexLocations, 0);
+        int index = min(int(random*float(size.x*size.y)), size.x*size.y - 1);
+        ivec2 texel = ivec2(index % size.x, index / size.x);
+
+        vec4 radiance = texelFetch(lightVertexRadiances, texel, 0);
+        if (radiance.rgb == vec3(0.0) || path.bounce + uint(radiance.a) + 1u > maxBounces) return vec3(0.0);
+
+        vec4 location = texelFetch(lightVertexLocations, texel, 0);
+        vec4 lightNormal = texelFetch(lightVertexNormals, texel, 0);
+        vec3 oNormal = orientedNormal(i);
+
+        vec3 d = location.xyz - i.location;
+        float d2 = dot(d, d);
+        if (d2 == 0.0) return vec3(0.0);
+        float t = sqrt(d2);
+        d /= t;
+
+        float cosTheta = dot(d, oNormal);
+        float lightCosTheta = -dot(d, lightNormal.xyz);
+        vec3 bsdf = evaluateBSDF(i, d);
+        if (bsdf == vec3(0.0) || cosTheta <= 0.0 || lightCosTheta <= 0.0) return vec3(0.0);
+        if (!isVisible(i.location, oNormal, location.xyz, lightNormal.xyz)) return vec3(0.0);
+
+        float densityRatio = connectionDensityRatio(d2, sampleBSDFPdf(i, d), lightCosTheta, path.medium[3]);
+        float otherDensities = path.otherDensities + location.w + lightNormal.w*path.lightTracingDensity;
+        float weight = heuristicWeight(densityRatio, otherDensities);
+        vec3 transmittance = exp(-path.medium.rgb*t);
+        return weight*cosTheta*lightCosTheta/d2*transmittance*bsdf*radiance.rgb;
     }
 
     /**
@@ -707,16 +860,25 @@ SamplerProgram.fragShaderSource = `
         vec4 random = randomForInteraction(path.bounce);
 
         if (i.material.type == M_EMISSIVE && path.includeEmission) {
-            path.radiance += path.emissionWeight*path.beta*i.material.data.rgb;
+            float weight = heuristicWeight(1.0, path.otherDensities + path.lightTracingDensity);
+            path.radiance += weight*path.beta*i.material.data.rgb;
         }
         if (path.bounce > maxBounces) return false; // The last ray only has to find light sources.
 
-        if (nextEventEstimation) path.radiance += path.beta*sampleDirectIllumination(i, random.xy);
+        if (path.bounce > 0u) {
+            addConnectionDensity(path, i);
+        } else if (!isDelta(i)) {
+            path.lightTracingDensity = heuristicDensity(lightTracingDensityRatio(i));
+        }
+
+        if (nextEventEstimation) {
+            path.radiance += path.beta*sampleDirectIllumination(i, random.xy, path.otherDensities);
+        }
+        if (pathConnections && !isDelta(i)) {
+            path.radiance += path.beta*connectToLightPath(path, i, randomForConnection(path.bounce));
+        }
 
         path.includeEmission = !nextEventEstimation || isDelta(i); // Direct illumination is always 0 for dielectrics.
-        // Paths from the light source can't be connected to the camera at a dielectric.
-        if (path.bounce == 0u && !isDelta(i)) path.emissionWeight = heuristicWeight(lightPathDensityRatio(i));
-
         return scatter(path, i, random.zw) && (path.bounce <= maxBounces || path.includeEmission);
     }
 

@@ -263,37 +263,45 @@ function main() {
         const formats = {
             maxBounces: value => formatNumber(value, 0),
             lightPathsPerPixel: value => formatNumber(value, 2),
+            lightVertexCacheSize: value => formatNumber(value, 0),
             heuristicExponent: value => formatNumber(value, 1) + ({1: " (balance)", 2: " (power)"}[value] || "")
         };
+
+        const powersOfTwo = ["lightVertexCacheSize"]; // These sliders select the exponent.
 
         for (const [name, format] of Object.entries(formats)) {
             const slider = document.getElementById(name);
             const output = document.getElementById(name + "Value");
 
-            slider.value = pathTracer.settings[name];
-            output.value = format(slider.valueAsNumber);
+            const isPowerOfTwo = powersOfTwo.includes(name);
+            const getValue = () => isPowerOfTwo ? 2 ** slider.valueAsNumber : slider.valueAsNumber;
+
+            const setting = pathTracer.settings[name];
+            slider.value = isPowerOfTwo ? Math.log2(setting) : setting;
+            output.value = format(getValue());
 
             slider.addEventListener("input", () => {
-                output.value = format(slider.valueAsNumber);
-                updateSetting(name, slider.valueAsNumber);
+                output.value = format(getValue());
+                updateSetting(name, getValue());
             });
         }
 
         const russianRoulette = document.getElementById("russianRoulette");
         const nextEventEstimation = document.getElementById("nextEventEstimation");
         const lightTracing = document.getElementById("lightTracing");
+        const pathConnections = document.getElementById("pathConnections");
         const sequence = document.getElementById("sequence");
         const scrambling = document.getElementById("scrambling");
 
         // Disable all controls that would have no effect.
         function updateState() {
-            for (const name of ["lightPathsPerPixel", "heuristicExponent"]) {
-                document.getElementById(name).disabled = !lightTracing.checked;
-            }
+            document.getElementById("lightPathsPerPixel").disabled = !lightTracing.checked;
+            document.getElementById("lightVertexCacheSize").disabled = !pathConnections.checked;
+            document.getElementById("heuristicExponent").disabled = !lightTracing.checked && !pathConnections.checked;
             scrambling.disabled = sequence.value === "independent";
         }
 
-        for (const checkbox of [russianRoulette, nextEventEstimation, lightTracing]) {
+        for (const checkbox of [russianRoulette, nextEventEstimation, lightTracing, pathConnections]) {
             checkbox.checked = pathTracer.settings[checkbox.id];
             checkbox.addEventListener("change", () => {
                 updateState();

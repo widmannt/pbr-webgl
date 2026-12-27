@@ -92,7 +92,7 @@ RandomNumbers.source = `
     } // Source: https://stackoverflow.com/a/17479300
 
     // Every decision always uses the same numbers, no matter what happened before: Block 0 is used for the start of the
-    // path, followed by two blocks for every interaction.
+    // path, followed by two blocks for every interaction. Connections use separate blocks.
     //
     //     void startSequence(uvec2 sequence, uint index)  Select a sequence and the index of the sample within it.
     //     vec4 randomBlock(uint block)                    Four numbers that are evenly distributed for the sequence.
@@ -245,5 +245,9 @@ RandomNumbers.source = `
 
     float randomForRoulette(uint bounce) {
         return randomNumber(2u*bounce + 2u);
+    }
+
+    float randomForConnection(uint bounce) {
+        return randomNumber(0x80000000u + bounce);
     }
 `;

@@ -27,17 +27,6 @@ LightTracerProgram.vertShaderSource = `
 
     flat out vec3 radiance;
 
-    PathState startLightPath() {
-        vec4 random = randomBlock(0u);
-        vec3 normal;
-        vec3 location = sampleLightSurface(random.xy, normal);
-        offsetLocation(location, normal);
-
-        // The light source is assumed to be outside of all objects.
-        Ray ray = Ray(location, sampleHemisphereCosine(normal, random.zw), MAX_VALUE);
-        return PathState(ray, vec3(0.0), vec3(1.0), VACUUM, 0u, false, 0.0);
-    }
-
     /**
      * Determine where the location is visible in the image, in pixels. Returns false if it is outside of the image. This
      * doesn't check if there is something in front of it.
@@ -55,14 +44,7 @@ LightTracerProgram.vertShaderSource = `
     bool isVisibleFromCamera(Interaction i) {
         vec3 d = cameraLocation - i.location;
         vec3 oNormal = orientedNormal(i);
-        if (dot(d, oNormal) <= 0.0) return false;
-
-        offsetLocation(i.location, oNormal);
-        d = cameraLocation - i.location;
-        float t = length(d);
-        Ray ray = Ray(i.location, d/t, t);
-        traceRay(ray);
-        return ray.t == t;
+        return dot(d, oNormal) > 0.0 && isVisible(i.location, oNormal, cameraLocation, vec3(0.0));
     }
 
     void main() {
@@ -88,9 +70,10 @@ LightTracerProgram.vertShaderSource = `
         while (path.bounce <= maxBounces) {
             Interaction i = traceRay(path.ray);
             if (path.ray.t >= MAX_VALUE) break;
-            if (nextEventEstimation && path.bounce == 0u && !isDelta(i)) break; // Already sampled from the camera.
+            if (path.bounce == 0u && !isLightTracingUseful(i)) break;
 
             absorb(path, i);
+            addLightPathDensity(path, i);
             vec4 random = randomForInteraction(path.bounce);
 
             vec2 pixel;
@@ -98,8 +81,9 @@ LightTracerProgram.vertShaderSource = `
                 // The light source emits the same radiance everywhere, so the emission is applied at the end:
                 //     flux = PI*lightArea*emission*beta
                 //     result = weight*flux*bsdf*pixelDensity/lightPaths
-                float inverseRatio = 1.0/lightPathDensityRatio(i);
-                vec3 value = heuristicWeight(inverseRatio)*PI*path.beta*evaluateBSDF(i, -path.ray.direction)*inverseRatio;
+                float densityRatio = lightTracingDensityRatio(i);
+                float weight = heuristicWeight(densityRatio, path.otherDensities);
+                vec3 value = weight*PI*path.beta*evaluateBSDF(i, -path.ray.direction)/densityRatio;
                 float importance = max(value.r, max(value.g, value.b));
                 sumImportance += importance;
                 if (importance > 0.0 && random.x*sumImportance < importance) {

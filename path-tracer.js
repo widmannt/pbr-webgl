@@ -16,6 +16,8 @@ class PathTracer {
             russianRoulette: true,
             maxBounces: PathTracer.MAX_BOUNCES,
             nextEventEstimation: true,
+            pathConnections: false,
+            lightVertexCacheSize: PathTracer.LIGHT_VERTEX_CACHE_SIZE,
             lightTracing: true,
             lightPathsPerPixel: PathTracer.LIGHT_PATHS_PER_PIXEL,
             heuristicExponent: PathTracer.HEURISTIC_EXPONENT,
@@ -38,13 +40,17 @@ class PathTracer {
         this.framebuffer = gl.createFramebuffer();
         this.inputTextureIndex = 0;
 
+        this.lightVertexFramebuffer = gl.createFramebuffer();
+        this.lightVertexCache = undefined; // Created when it is needed for the first time
+
         this.programs = new Map();
         this.selectPrograms(this.settings);
         this.rendererProgram = new RendererProgram(gl);
 
         this.nSample = 0; // Number of finished samples
         this.samplesPerPass = 1;
-        this.nextRow = 0; // Progress of the current pass
+        this.nextLightVertexRow = 0; // Progress of the current pass
+        this.nextRow = 0; // Continues when all light vertices are done
         this.nextLightPath = 0; // Continues when all rows are done
         this.image = null; // Replaced by a new object for every finished pass
 
@@ -54,16 +60,61 @@ class PathTracer {
     }
 
     /**
-     * Use the programs for the selected random numbers. They are compiled when they are needed for the first time.
+     * Create the textures for the interactions of paths from the light source, or replace them if the size was changed.
+     *
+     * @param {number} size The number of interactions, has to be a power of two.
      */
-    selectPrograms({sequence, scrambling}) {
-        const key = sequence + " " + scrambling;
-        if (!this.programs.has(key)) {
-            const macros = RandomNumbers.macros({sequence, scrambling});
-            this.programs.set(key, [new SamplerProgram(this.gl, macros), new LightTracerProgram(this.gl, macros)]);
+    updateLightVertexCache(size) {
+        if (this.lightVertexCache !== undefined) {
+            if (this.lightVertexCache.size === size) return;
+            this.lightVertexCache.textures.forEach(texture => this.gl.deleteTexture(texture));
         }
 
-        [this.samplerProgram, this.lightTracerProgram] = this.programs.get(key);
+        // A single row might exceed the maximum texture size.
+        const height = 2 ** Math.floor(Math.log2(size) / 2);
+        const width = size / height;
+
+        const gl = this.gl;
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.lightVertexFramebuffer);
+
+        const textures = [];
+        const attachments = [];
+        for (let i = 0; i < LightVertexProgram.TEXTURES; ++i) {
+            const texture = gl.createTexture();
+            gl.activeTexture(gl.TEXTURE0 + PathTracer.LIGHT_VERTEX_TEXTURE_UNIT + i);
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
+            textures.push(texture);
+
+            attachments.push(gl.COLOR_ATTACHMENT0 + i);
+            gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, texture, 0);
+        }
+        gl.drawBuffers(attachments);
+
+        this.lightVertexCache = {size, width, height, textures};
+    }
+
+    /**
+     * Use the programs for the settings that are selected at compile time. They are compiled when they are needed for the
+     * first time.
+     */
+    selectPrograms({sequence, scrambling, pathConnections}) {
+        const key = [sequence, scrambling, pathConnections].join(" ");
+        if (!this.programs.has(key)) {
+            const macros = {
+                ...RandomNumbers.macros({sequence, scrambling}),
+                PATH_CONNECTIONS: pathConnections ? 1 : 0
+            };
+            this.programs.set(key, {
+                sampler: new SamplerProgram(this.gl, macros),
+                lightTracer: new LightTracerProgram(this.gl, macros),
+                ...(pathConnections && {lightVertex: new LightVertexProgram(this.gl, macros)})
+            });
+        }
+
+        this.activePrograms = this.programs.get(key);
     }
 
     updateResolution(resolution) {
@@ -87,6 +138,7 @@ class PathTracer {
             });
 
             this.nSample = 0;
+            this.nextLightVertexRow = 0;
             this.nextRow = 0;
             this.nextLightPath = 0;
             this.image = null;
@@ -161,8 +213,9 @@ class PathTracer {
     }
 
     /**
-     * Render the next part of the current pass: first the rows of the image, then the paths from the light source. When
-     * everything is done, the result is available as this.image.
+     * Render the next part of the current pass: first the light vertices that are required for connections, then the rows
+     * of the image and finally the paths from the light source that are connected to the camera. When everything is done,
+     * the result is available as this.image.
      *
      * A pass adds one or more samples to every pixel. Multiple samples are more efficient, but it takes longer until the
      * result is available. Therefore, their number is limited to a fraction of the samples that are already finished.
@@ -177,8 +230,11 @@ class PathTracer {
         if (this.mustRestart) {
             this.activeSettings = this.settings;
             this.selectPrograms(this.activeSettings);
-            this.samplerProgram.setCamera(...this.cameraGeometry);
-            for (const program of [this.samplerProgram, this.lightTracerProgram]) {
+            if (this.activeSettings.pathConnections) {
+                this.updateLightVertexCache(this.activeSettings.lightVertexCacheSize);
+            }
+            this.activePrograms.sampler.setCamera(...this.cameraGeometry);
+            for (const program of Object.values(this.activePrograms)) {
                 program.uniforms.russianRoulette = this.activeSettings.russianRoulette;
                 program.uniforms.maxBounces = this.activeSettings.maxBounces;
                 program.uniforms.nextEventEstimation = this.activeSettings.nextEventEstimation;
@@ -186,14 +242,19 @@ class PathTracer {
             }
             this.inputChanged = false;
             this.nSample = 0;
+            this.nextLightVertexRow = 0;
             this.nextRow = 0;
             this.nextLightPath = 0;
         }
 
-        if (this.nextRow === 0) {
+        if (this.nextLightVertexRow === 0 && this.nextRow === 0) {
             if (this.nSample === 0) this.startTime = performance.now();
             const samples = Math.floor(PathTracer.RELATIVE_UPDATE_INTERVAL * this.nSample);
             this.samplesPerPass = Math.min(PathTracer.clamp(samples, 1, 32), maxSamples);
+        }
+
+        if (this.activeSettings.pathConnections && this.nextLightVertexRow < this.lightVertexCache.height) {
+            return this.sampleLightVertices(maxPixels);
         }
 
         this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, this.framebuffer);
@@ -205,6 +266,7 @@ class PathTracer {
             ? this.sampleRows(maxPixels) : this.sampleLightPaths(maxPixels);
 
         if (this.nextRow === this.bufferResolution[1] && this.nextLightPath === this.samplesPerPass * this.lightPaths) {
+            this.nextLightVertexRow = 0;
             this.nextRow = 0;
             this.nextLightPath = 0;
             this.nSample += this.samplesPerPass;
@@ -230,25 +292,56 @@ class PathTracer {
      */
     get pixelsPerSample() {
         const [width, height] = this.bufferResolution;
-        return width * height + this.lightPaths;
+        const lightVertices = this.activeSettings.pathConnections ? this.activeSettings.lightVertexCacheSize : 0;
+        return width * height + this.lightPaths + lightVertices / this.samplesPerPass;
+    }
+
+    /**
+     * Replace the interactions of paths from the light source by new ones.
+     */
+    sampleLightVertices(maxPaths) {
+        const {width, height} = this.lightVertexCache;
+        const rows = Math.min(height - this.nextLightVertexRow, Math.max(1, Math.floor(maxPaths / width)));
+
+        this.gl.bindFramebuffer(this.gl.DRAW_FRAMEBUFFER, this.lightVertexFramebuffer);
+        this.gl.viewport(0, 0, width, height);
+
+        const program = this.activePrograms.lightVertex;
+        program.useProgram();
+        program.uniforms.nSample = this.nSample;
+        program.uniforms.lightVertexCacheWidth = width;
+        program.updateUniforms();
+
+        this.drawRows(width, this.nextLightVertexRow, rows);
+
+        this.nextLightVertexRow += rows;
+        return rows * width;
+    }
+
+    drawRows(width, firstRow, rows) {
+        this.gl.enable(this.gl.SCISSOR_TEST);
+        this.gl.scissor(0, firstRow, width, rows);
+        this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
+        this.gl.disable(this.gl.SCISSOR_TEST);
     }
 
     sampleRows(maxPixels) {
         const [width, height] = this.bufferResolution;
         const rows = Math.min(height - this.nextRow, Math.max(1, Math.floor(maxPixels / (width * this.samplesPerPass))));
 
-        this.samplerProgram.useProgram();
-        this.samplerProgram.uniforms.pixelData = this.inputTextureIndex;
-        this.samplerProgram.uniforms.resolution = this.bufferResolution;
-        this.samplerProgram.uniforms.nSample = this.nSample;
-        this.samplerProgram.uniforms.lightPaths = this.lightPaths;
-        this.samplerProgram.uniforms.samplesPerPass = this.samplesPerPass;
-        this.samplerProgram.updateUniforms();
+        const program = this.activePrograms.sampler;
+        program.useProgram();
+        program.uniforms.pixelData = this.inputTextureIndex;
+        program.uniforms.resolution = this.bufferResolution;
+        program.uniforms.nSample = this.nSample;
+        program.uniforms.lightPaths = this.lightPaths;
+        program.uniforms.samplesPerPass = this.samplesPerPass;
+        program.uniforms.lightVertexLocations = PathTracer.LIGHT_VERTEX_TEXTURE_UNIT;
+        program.uniforms.lightVertexRadiances = PathTracer.LIGHT_VERTEX_TEXTURE_UNIT + 1;
+        program.uniforms.lightVertexNormals = PathTracer.LIGHT_VERTEX_TEXTURE_UNIT + 2;
+        program.updateUniforms();
 
-        this.gl.enable(this.gl.SCISSOR_TEST);
-        this.gl.scissor(0, this.nextRow, width, rows);
-        this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
-        this.gl.disable(this.gl.SCISSOR_TEST);
+        this.drawRows(width, this.nextRow, rows);
 
         this.nextRow += rows;
         return rows * width * this.samplesPerPass;
@@ -261,12 +354,13 @@ class PathTracer {
         const remainingPaths = this.samplesPerPass * this.lightPaths - this.nextLightPath;
         const paths = Math.min(remainingPaths, Math.max(1, Math.floor(maxPaths)));
 
-        this.lightTracerProgram.useProgram();
-        this.lightTracerProgram.uniforms.resolution = this.bufferResolution;
+        const program = this.activePrograms.lightTracer;
+        program.useProgram();
+        program.uniforms.resolution = this.bufferResolution;
         const firstLightPath = this.nSample * this.lightPaths;
-        this.lightTracerProgram.uniforms.firstLightPath = [firstLightPath % 2 ** 32, Math.floor(firstLightPath / 2 ** 32)];
-        this.lightTracerProgram.uniforms.lightPaths = this.lightPaths;
-        this.lightTracerProgram.updateUniforms();
+        program.uniforms.firstLightPath = [firstLightPath % 2 ** 32, Math.floor(firstLightPath / 2 ** 32)];
+        program.uniforms.lightPaths = this.lightPaths;
+        program.updateUniforms();
 
         this.gl.enable(this.gl.BLEND);
         this.gl.blendFunc(this.gl.ONE, this.gl.ONE);
@@ -335,6 +429,21 @@ PathTracer.MAX_BOUNCES = 64;
  * caustics, but leave less time for everything else. The best value depends on the scene, but it is not critical.
  */
 PathTracer.LIGHT_PATHS_PER_PIXEL = 0.25;
+
+/**
+ * Default value for the number of interactions that are stored for connections, has to be a power of two. Each of them
+ * belongs to a separate path from the light source. All pixels and all samples of a pass choose from the same ones.
+ *
+ * This is a tuning parameter. It only affects the noise, not the expected result: If there are too few, the brightness of
+ * the whole image fluctuates, because the noise of different pixels is not independent. If there are too many, they need
+ * time that is better spent on more samples.
+ */
+PathTracer.LIGHT_VERTEX_CACHE_SIZE = 16384;
+
+/**
+ * The first texture unit for light vertices. The units before are used for the image.
+ */
+PathTracer.LIGHT_VERTEX_TEXTURE_UNIT = 2;
 
 /**
  * Default value for the exponent of the heuristic that combines paths from the camera with paths from the light source
